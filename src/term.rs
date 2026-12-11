@@ -8,17 +8,21 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use ratatui::Frame;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
+use ratatui::buffer::Cell;
+use ratatui::crossterm::cursor::{Hide, MoveTo, Show};
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::queue;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
     supports_keyboard_enhancement,
 };
+use ratatui::layout::{Position, Size};
 
 use crate::input::{Input, InputDecoder, Platform};
 
@@ -34,7 +38,7 @@ const MAX_REPORTS: usize = 10;
 /// Терминал в режиме программы. Исходное состояние возвращается при
 /// уничтожении значения и при панике.
 pub struct Terminal {
-    inner: ratatui::Terminal<CrosstermBackend<Stdout>>,
+    inner: ratatui::Terminal<QuietBackend<Stdout>>,
 }
 
 impl Terminal {
@@ -76,7 +80,7 @@ impl Terminal {
                 ENHANCED.store(true, Ordering::SeqCst);
             }
         }
-        let inner = ratatui::Terminal::new(CrosstermBackend::new(stdout()))?;
+        let inner = ratatui::Terminal::new(QuietBackend::new(stdout()))?;
         Ok(Self { inner })
     }
 
@@ -131,12 +135,118 @@ fn restore() {
         let _ = execute!(stdout(), DisableBracketedPaste, DisableFocusChange);
     }
     let _ = execute!(stdout(), DisableMouseCapture);
-    let _ = execute!(
-        stdout(),
-        LeaveAlternateScreen,
-        ratatui::crossterm::cursor::Show
-    );
+    let _ = execute!(stdout(), LeaveAlternateScreen, Show);
     let _ = disable_raw_mode();
+}
+
+/// Вывод, который не трогает курсор без нужды.
+///
+/// `ratatui` в каждой отрисовке заново показывает курсор и ставит его на место,
+/// даже когда на экране ничего не изменилось, а ячейки пишет при видимом курсоре.
+/// Windows Terminal на каждую такую команду перерисовывает курсор, и тот мигает.
+/// Здесь курсор прячется на время вывода ячеек, а показывается и переставляется
+/// только когда это что-то меняет.
+struct QuietBackend<W: Write> {
+    inner: CrosstermBackend<W>,
+    /// Что сейчас у терминала. `None`: неизвестно.
+    shown: Option<bool>,
+    at: Option<Position>,
+    /// Что попросил `ratatui`, отправляется при [`Backend::flush`].
+    want_shown: bool,
+    want_at: Option<Position>,
+}
+
+impl<W: Write> QuietBackend<W> {
+    fn new(writer: W) -> Self {
+        Self {
+            inner: CrosstermBackend::new(writer),
+            shown: None,
+            at: None,
+            want_shown: false,
+            want_at: None,
+        }
+    }
+}
+
+impl<W: Write> Backend for QuietBackend<W> {
+    type Error = io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        let mut content = content.peekable();
+        if content.peek().is_none() {
+            return Ok(());
+        }
+        if self.shown != Some(false) {
+            queue!(self.inner, Hide)?;
+            self.shown = Some(false);
+        }
+        self.at = None;
+        self.inner.draw(content)
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.want_shown = false;
+        Ok(())
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        self.want_shown = true;
+        Ok(())
+    }
+
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        self.inner.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        self.want_at = Some(position.into());
+        Ok(())
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.at = None;
+        self.inner.clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        self.at = None;
+        self.inner.clear_region(clear_type)
+    }
+
+    fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        self.at = None;
+        self.inner.append_lines(n)
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        self.inner.size()
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        self.inner.window_size()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.want_shown {
+            if let Some(p) = self.want_at
+                && self.at != Some(p)
+            {
+                queue!(self.inner, MoveTo(p.x, p.y))?;
+                self.at = Some(p);
+            }
+            if self.shown != Some(true) {
+                queue!(self.inner, Show)?;
+                self.shown = Some(true);
+            }
+        } else if self.shown != Some(false) {
+            queue!(self.inner, Hide)?;
+            self.shown = Some(false);
+        }
+        Backend::flush(&mut self.inner)
+    }
 }
 
 /// События, прочитанные подряд, и их толкование.
@@ -239,5 +349,84 @@ impl Events {
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("input thread stopped")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::widgets::Paragraph;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Clone, Default)]
+    struct Shared(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Shared {
+        fn take(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.0.borrow_mut())).unwrap()
+        }
+    }
+
+    fn frame(
+        t: &mut ratatui::Terminal<QuietBackend<Shared>>,
+        text: &str,
+        cursor: Option<(u16, u16)>,
+    ) {
+        t.draw(|f| {
+            f.render_widget(Paragraph::new(text), f.area());
+            if let Some((x, y)) = cursor {
+                f.set_cursor_position(Position::new(x, y));
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn cursor_is_sent_only_when_it_changes() {
+        let out = Shared::default();
+        let backend = QuietBackend::new(out.clone());
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 10, 2)),
+        };
+        let mut t = ratatui::Terminal::with_options(backend, options).unwrap();
+
+        frame(&mut t, "ab", Some((2, 0)));
+        let first = out.take();
+        let hide = first.find("\x1b[?25l").expect("hidden while drawing");
+        let text = first.find("ab").unwrap();
+        let mv = first.rfind("\x1b[1;3H").expect("cursor placed");
+        let show = first.rfind("\x1b[?25h").expect("cursor shown");
+        assert!(hide < text && text < mv && mv < show, "{first:?}");
+
+        // Ничего не изменилось: в терминал ничего не уходит.
+        frame(&mut t, "ab", Some((2, 0)));
+        assert_eq!(out.take(), "");
+
+        // Только курсор сдвинулся: одно перемещение, без показа.
+        frame(&mut t, "ab", Some((1, 0)));
+        assert_eq!(out.take(), "\x1b[1;2H");
+
+        // Новый текст: курсор прячется на время вывода и возвращается на место.
+        frame(&mut t, "abc", Some((1, 0)));
+        let third = out.take();
+        assert!(third.starts_with("\x1b[?25l"), "{third:?}");
+        assert!(third.ends_with("\x1b[1;2H\x1b[?25h"), "{third:?}");
+
+        // Курсор не нужен: прячется один раз.
+        frame(&mut t, "abc", None);
+        assert_eq!(out.take(), "\x1b[?25l");
+        frame(&mut t, "abc", None);
+        assert_eq!(out.take(), "");
     }
 }
