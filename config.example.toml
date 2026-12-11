@@ -1,0 +1,90 @@
+# Настройки vkcode. Большую часть можно менять в самой программе: F9.
+# Все значения ниже совпадают со значениями по умолчанию.
+# Linux:   ~/.config/vkcode/config.toml
+# Windows: %APPDATA%\vkcode\config.toml
+
+language = "auto"        # auto (по локали системы), ru, en
+theme = "dark"           # dark (цвета терминала), light или имя из [themes.*]
+                         # тёмные: vscode-dark, one-dark, dracula, monokai,
+                         #   solarized-dark, gruvbox-dark, nord, github-dark,
+                         #   catppuccin-mocha, tokyo-night
+                         # светлые: vscode-light, one-light, solarized-light,
+                         #   gruvbox-light, github-light, catppuccin-latte
+                         # Меняется и в программе: F9
+
+[editor]
+tab_width = 4            # 1..16
+wrap = true              # перенос длинных строк
+line_numbers = true
+
+[preview]
+max_width = 100          # 0 = вся ширина окна, иначе не меньше 20
+images = true            # true (определить по терминалу), false,
+                         # "kitty", "sixel" или "iterm2" (без проверки терминала).
+                         # В Windows картинки включаются только так: "sixel"
+
+[save]
+backup = true            # файл .bak при первом сохранении за сеанс,
+                         # удаляется при штатном выходе
+autosave = false
+autosave_delay_sec = 5   # 1..3600
+
+[files]
+all = false              # true: и скрытое, и файлы любых типов
+width = 30               # ширина панели файлов, 16..80
+git = true               # состояние git в панели: нужна установленная программа git
+
+[console]
+shell = ""               # пусто: $SHELL, в Windows PowerShell; иначе команда
+height = 50              # доля консоли внизу (F7), проценты, 10..90
+width = 50               # доля консоли справа (Ctrl+F7), проценты, 10..90
+
+# Список заменяет клавиши команды целиком, пустой список отключает команду.
+# Модификаторы: ctrl, alt, shift. Клавиши: буквы, f1..f12, space, enter, tab, esc,
+# left, right, up, down, home, end, pageup, pagedown, insert, delete, backspace.
+# Ctrl+M, Ctrl+I, Ctrl+H и Ctrl+[ недоступны: терминалы не отличают их от других.
+[keys]
+toggle_mode = ["f5", "ctrl+e"]
+save = ["ctrl+s", "f2"]
+save_as = ["f12"]
+quit = ["ctrl+q", "f10"]
+files = ["f4", "ctrl+o"]
+settings = ["f9"]
+line_numbers = ["f6"]
+console = ["f7"]
+console_close = ["shift+f7"]   # консоль в фокусе, иначе нижняя
+side_console = ["ctrl+f7"]     # консоль справа: открыть, перейти, вернуться
+undo = ["ctrl+z"]
+redo = ["ctrl+y"]
+copy = ["ctrl+c", "ctrl+shift+c"]
+cut = ["ctrl+x"]
+paste = ["ctrl+v", "ctrl+shift+v"]
+select_all = ["ctrl+a"]
+find = ["ctrl+f"]
+find_next = ["f3"]
+find_prev = ["shift+f3"]
+replace = ["ctrl+r"]
+goto_line = ["ctrl+g"]
+outline = ["ctrl+t"]
+bold = ["ctrl+b"]
+italic = ["alt+i"]
+link = ["ctrl+k"]
+encoding = ["f8"]
+help = ["f1"]
+next_item = ["tab"]
+prev_item = ["shift+tab"]
+open_item = ["enter"]
+toggle_checkbox = ["space"]
+back = ["alt+left"]
+split = ["ctrl+\\", "ctrl+4"]   # разделить поле, в разделённом: другая половина
+next_tab = ["ctrl+pagedown", "alt+pagedown"]
+prev_tab = ["ctrl+pageup", "alt+pageup"]
+close_tab = ["ctrl+w"]
+
+# Своя тема. Цвет: "#rrggbb", имя ("red", "lightblue"), номер 0..255, "default".
+# Роли: background, text, dim, heading, marker, quote, link, html, code,
+# keyword, string, comment, number, function, type.
+#
+# [themes.my]
+# base = "dark"           # любая встроенная тема
+# heading = "#7aa2f7"
