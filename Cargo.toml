@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/nttlman23/vkcode"
-description = "Console Markdown editor with a full-screen preview mode"
+description = "Console text and code editor: tabs, split view, file tree with git status, built-in terminals, Markdown preview"
 
 [dependencies]
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }

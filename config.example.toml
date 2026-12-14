@@ -1,7 +1,7 @@
 # Настройки vkcode. Большую часть можно менять в самой программе: F9.
 # Все значения ниже совпадают со значениями по умолчанию.
-# Linux:   ~/.config/vkcode/config.toml
-# Windows: %APPDATA%\vkcode\config.toml
+# Linux, macOS: ~/.config/vkcode/config.toml
+# Windows:      %APPDATA%\vkcode\config.toml
 
 language = "auto"        # auto (по локали системы), ru, en
 theme = "dark"           # dark (цвета терминала), light или имя из [themes.*]
