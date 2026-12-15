@@ -82,6 +82,8 @@ pub enum Action {
     /// Перечитать файл, изменённый другой программой.
     TakeDisk,
     SaveAs,
+    /// Положить путь в буфер обмена.
+    CopyPath(String),
     /// Удалить файл или каталог из панели: в корзину или насовсем.
     Delete {
         path: PathBuf,
@@ -116,6 +118,8 @@ pub struct Menu {
     pub title: String,
     pub items: Vec<(String, Action)>,
     pub selected: usize,
+    /// Меню по правой кнопке открывается в этой ячейке экрана и слушает мышь.
+    pub at: Option<(u16, u16)>,
 }
 
 /// Диалог настроек.
@@ -202,6 +206,7 @@ impl Menu {
             title: title.to_owned(),
             items,
             selected: 0,
+            at: None,
         }
     }
 

@@ -157,6 +157,8 @@ pub struct App {
     waker: Option<shell::Waker>,
     /// Вкладки не в фокусе и половины поля.
     tabs: tabs::Tabs,
+    /// Пункты меню на экране и номер первого из них.
+    menu_rows: Option<(TextArea, usize)>,
 }
 
 struct Loaded {
@@ -278,6 +280,7 @@ impl App {
             term_focus: None,
             waker: None,
             tabs: tabs::Tabs::default(),
+            menu_rows: None,
         };
         app.pane.reset(app.path.clone());
         app.set_content(loaded);
@@ -608,11 +611,14 @@ impl App {
 
     fn mouse(&mut self, mouse: MouseEvent) {
         match mouse.kind {
+            _ if self.menu_mouse(mouse) => {}
+            _ if self.files_border_mouse(mouse) => {}
             _ if self.console_mouse(mouse) => {}
             _ if self.tabs_mouse(mouse) => {}
             MouseEventKind::ScrollUp => self.wheel(mouse, -WHEEL_LINES),
             MouseEventKind::ScrollDown => self.wheel(mouse, WHEEL_LINES),
             MouseEventKind::Down(MouseButton::Left) if self.press_files(mouse) => {}
+            MouseEventKind::Down(MouseButton::Right) => self.files_menu(mouse.column, mouse.row),
             MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
                 if self.press_bar(mouse) => {}
             MouseEventKind::Down(MouseButton::Left) if self.mode == Mode::View => {
@@ -670,6 +676,43 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Вызывается при отрисовке: где пункты меню, если оно открыто.
+    pub fn set_menu_rows(&mut self, rows: Option<(TextArea, usize)>) {
+        self.menu_rows = rows;
+    }
+
+    /// Мышь, пока открыто меню правой кнопки. `true`: событие его.
+    fn menu_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let Some(Dialog::Menu(menu)) = &mut self.dialog else {
+            return false;
+        };
+        if menu.at.is_none() {
+            return false;
+        }
+        let under = self.menu_rows.and_then(|(a, first)| {
+            let inside = (a.x..a.x + a.width).contains(&mouse.column)
+                && (a.y..a.y + a.height).contains(&mouse.row);
+            let index = first + usize::from(mouse.row.saturating_sub(a.y));
+            (inside && index < menu.items.len()).then_some(index)
+        });
+        match (mouse.kind, under) {
+            (MouseEventKind::Moved | MouseEventKind::Drag(_), Some(index)) => {
+                menu.selected = index;
+            }
+            (MouseEventKind::Down(MouseButton::Left), Some(index)) => {
+                let action = menu.items[index].1.clone();
+                self.dialog_outcome(Outcome::Act(action));
+            }
+            (MouseEventKind::Down(button), None) => {
+                self.dialog = None;
+                // Правая кнопка в другом месте открывает меню там.
+                return button != MouseButton::Right;
+            }
+            _ => {}
+        }
+        true
     }
 
     fn under(&self, mouse: MouseEvent) -> usize {
@@ -1031,6 +1074,7 @@ impl App {
             Action::DropCopy => self.drop_copy(),
             Action::TakeDisk => self.take_disk(),
             Action::SaveAs => self.ask_path(Then::Stay),
+            Action::CopyPath(text) => self.copy_text(&text),
             Action::Delete { path, trash } => self.delete_entry(&path, trash),
             Action::Reload(_) if self.is_modified() => {
                 self.message = Some(s.save_first.into());
@@ -2936,6 +2980,41 @@ mod tests {
     }
 
     #[test]
+    fn inactive_tabs_follow_the_disk_without_questions() {
+        let mut s = Session::new("а\n");
+        let other = s.dir.path().join("b.md");
+        fs::write(&other, "другой\n").unwrap();
+        let mut app = s.open();
+        assert!(app.open_path(&other));
+        type_in(&mut app, "x");
+        // Пока вкладка не выбрана, она обновляется сама.
+        fs::write(&s.path, "чужое\n").unwrap();
+        s.pass(&mut app, 3);
+        assert!(app.dialog.is_none() && app.message.is_none());
+        assert_eq!(app.buffer.text(), "xдругой\n");
+        let mut texts = Vec::new();
+        app.each_file(|app| texts.push(app.buffer.text()));
+        assert_eq!(texts, ["xдругой\n", "чужое\n"]);
+        // Изменение перед самым переходом тоже берётся без вопроса.
+        fs::write(&s.path, "чужое, длиннее\n").unwrap();
+        press(&mut app, "ctrl+pagedown");
+        assert_eq!(app.buffer.text(), "чужое, длиннее\n");
+        s.pass(&mut app, 3);
+        assert!(app.dialog.is_none() && !app.is_modified());
+        press(&mut app, "ctrl+z");
+        assert_eq!(app.buffer.text(), "а\n", "the reload can be undone");
+        // Свои правки в неактивной вкладке не теряются: о них спрашивают.
+        press(&mut app, "ctrl+pagedown");
+        fs::write(&s.path, "третье\n").unwrap();
+        s.pass(&mut app, 3);
+        assert!(app.dialog.is_none());
+        press(&mut app, "ctrl+pagedown");
+        assert_eq!(app.buffer.text(), "а\n");
+        s.pass(&mut app, 3);
+        assert_eq!(menu_title(&app), Lang::En.strings().changed_on_both_sides);
+    }
+
+    #[test]
     fn own_edits_are_never_replaced_in_the_background() {
         let mut s = Session::new("а\n");
         let mut app = s.open();
@@ -3106,7 +3185,7 @@ mod tests {
         };
         let mut app =
             App::open(options, Box::<Local>::default(), Box::<Opened>::default()).unwrap();
-        app.prepare_files(Some(PANEL), PANEL.width, false);
+        app.prepare_files(Some(PANEL), PANEL.width, false, 100);
         draw(&mut app);
         app
     }
@@ -3387,10 +3466,74 @@ mod tests {
     }
 
     #[test]
+    fn right_click_in_the_panel_copies_a_path() {
+        const RIGHT: MouseEventKind = MouseEventKind::Down(MouseButton::Right);
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_directory(dir.path());
+        press(&mut app, "right esc");
+        // Строки: корень, `..`, sub, c.md, a.md, b.md.
+        mouse(&mut app, RIGHT, 1, 4);
+        assert!(app.files_focused() && app.path.is_none(), "nothing opened");
+        assert_eq!((menu_title(&app), chosen(&app).as_str()), ("c.md", "c.md"));
+        press(&mut app, "enter");
+        let short = Path::new("sub").join("c.md").display().to_string();
+        assert_eq!(app.clipboard.get(), Some(short));
+        assert_eq!(app.message.as_deref(), Some("Copied"));
+        // Второй пункт мышью, на каталоге.
+        mouse(&mut app, RIGHT, 1, 3);
+        app.set_menu_rows(Some((
+            TextArea {
+                x: 2,
+                y: 4,
+                width: 20,
+                height: 2,
+            },
+            0,
+        )));
+        click(&mut app, 5, 5);
+        assert!(app.dialog.is_none());
+        let full = dir.path().join("sub").display().to_string();
+        assert_eq!(app.clipboard.get(), Some(full));
+        // Нажатие мимо закрывает меню и больше ничего не делает, а правое
+        // открывает его на другом файле.
+        mouse(&mut app, RIGHT, 1, 5);
+        mouse(&mut app, RIGHT, 1, 6);
+        assert_eq!(menu_title(&app), "b.md");
+        click(&mut app, 1, 8);
+        assert!(app.dialog.is_none() && app.path.is_none());
+        // У корня, `..` и пустого места меню нет.
+        for row in [1, 2, 9] {
+            mouse(&mut app, RIGHT, 1, row);
+            assert!(app.dialog.is_none(), "{row}");
+        }
+    }
+
+    #[test]
+    fn panel_border_is_dragged_and_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_directory(dir.path());
+        press(&mut app, "esc");
+        // Граница: последняя колонка панели.
+        mouse(&mut app, DOWN, 3, 5);
+        assert!(!app.files_focused() && app.path.is_none());
+        for (column, width) in [(40, 41), (2, 16), (99, 70), (34, 35)] {
+            mouse(&mut app, DRAG, column, 5);
+            assert_eq!(app.values.files_width, width, "{column}");
+            assert_ne!(app.panel_place(100), browse::PanelPlace::Full);
+        }
+        mouse(&mut app, UP, 34, 5);
+        let config = dir.path().join("cfg").join("config.toml");
+        let text = fs::read_to_string(config).unwrap();
+        assert!(text.contains("width = 35"), "{text}");
+        mouse(&mut app, DRAG, 50, 5);
+        assert_eq!(app.values.files_width, 35, "no longer dragged");
+    }
+
+    #[test]
     fn preview_clicks_count_from_the_panel() {
         let mut app = with_text("- [ ] дело\n");
         press(&mut app, "f5");
-        app.prepare_files(None, 20, false);
+        app.prepare_files(None, 20, false, 100);
         click(&mut app, 1, 1);
         assert!(!app.is_modified());
         click(&mut app, 21, 1);

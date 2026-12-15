@@ -901,6 +901,85 @@ mod unix {
         s.quit();
     }
 
+    /// Строка экрана с текстом, с единицы, как в событиях мыши.
+    fn row_of(s: &Session, text: &str) -> usize {
+        s.wait_for(text);
+        1 + s.screen().lines().position(|l| l.contains(text)).unwrap()
+    }
+
+    #[test]
+    fn panel_copies_paths_by_right_click_and_is_resized() {
+        let home = Home::new();
+        fs::create_dir(home.path("дело")).unwrap();
+        home.write("дело/Dockerfile", "FROM alpine\n");
+        home.write("дело/Jenkinsfile", "pipeline {}\n");
+        home.write("дело/b.yaml", "key: 1\n");
+        home.write("дело/z.md", "");
+        let mut s = home.start(&[arg(&home.path("дело"))]);
+        s.wait_for("ФАЙЛЫ");
+        s.wait_for("Jenkinsfile");
+        let row = row_of(&s, "b.yaml");
+        s.send(&format!("\x1b[<2;5;{row}M\x1b[<2;5;{row}m"));
+        s.wait_for("Копировать относительный путь");
+        // Меню у указателя, а не посередине экрана.
+        let item = row_of(&s, "Копировать абсолютный путь");
+        assert_eq!(item, row + 2, "{}", s.screen());
+        s.send(&format!("\x1b[<0;10;{item}M\x1b[<0;10;{item}m"));
+        s.wait_gone("Копировать абсолютный путь");
+        s.wait_for("Скопировано");
+        // Файл от этого не открылся; путь вставляется в другой.
+        assert!(!s.screen().contains("key: 1"));
+        let row = row_of(&s, "z.md");
+        s.send(&format!("\x1b[<0;5;{row}M\x1b[<0;5;{row}m"));
+        s.wait_gone("ФАЙЛЫ");
+        s.send(CTRL_V);
+        s.send(CTRL_S);
+        s.wait_file(&home.path("дело/z.md"), arg(&home.path("дело/b.yaml")));
+        // Граница: тридцатая колонка, тянется до сорок первой.
+        let border = |s: &Session, column: u16| {
+            let seen = s.seen.lock().unwrap();
+            let cell = seen.parser.screen().cell(10, column - 1);
+            cell.is_some_and(|c| c.contents() == "│")
+        };
+        s.wait("граница на месте", |s| border(s, 30));
+        s.send("\x1b[<0;30;11M\x1b[<32;41;11M\x1b[<0;41;11m");
+        s.wait("граница сдвинулась", |s| {
+            border(s, 41) && !border(s, 30)
+        });
+        s.wait("ширина записана", |_| {
+            fs::read_to_string(home.path("config/vkcode/config.toml"))
+                .is_ok_and(|t| t.contains("width = 41"))
+        });
+        s.quit();
+    }
+
+    #[test]
+    fn inactive_tab_shows_the_new_text_at_once() {
+        let home = Home::new();
+        fs::create_dir(home.path("дело")).unwrap();
+        home.write("дело/a.md", "первый\n");
+        home.write("дело/b.md", "второй\n");
+        let mut s = home.start(&[arg(&home.path("дело"))]);
+        s.wait_for("ФАЙЛЫ");
+        for (name, text) in [("a.md", "первый"), ("b.md", "второй")] {
+            // На панели, а не в строке вкладок: она выше.
+            s.wait_for(name);
+            let row = 1 + s
+                .screen()
+                .lines()
+                .position(|l| l.trim_start().starts_with(name))
+                .unwrap();
+            s.send(&format!("\x1b[<0;5;{row}M\x1b[<0;5;{row}m"));
+            s.wait_for(text);
+        }
+        home.write("дело/a.md", "чужое\n");
+        s.send("\x1b[5;5~");
+        s.wait_for("чужое");
+        thread::sleep(Duration::from_secs(3));
+        assert!(!s.screen().contains("другой программой"), "{}", s.screen());
+        s.quit();
+    }
+
     #[test]
     fn file_is_reloaded_while_the_window_is_in_the_background() {
         let home = Home::new();

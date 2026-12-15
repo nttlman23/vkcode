@@ -71,7 +71,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         width: p.width,
         height: p.height,
     });
-    app.prepare_files(panel_area, body.x, covered);
+    app.prepare_files(panel_area, body.x, covered, work.width);
     let places = app.place_groups(TextArea {
         x: body.x,
         y: body.y,
@@ -127,12 +127,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         _ => frame.render_widget(Paragraph::new(footer_text(app)).style(BAR), footer),
     }
+    let mut menu_rows = None;
     match &app.dialog {
-        Some(Dialog::Menu(menu)) => draw_menu(frame, menu, middle, app.theme.base()),
+        Some(Dialog::Menu(menu)) => {
+            menu_rows = Some(draw_menu(frame, menu, middle, app.theme.base()));
+        }
         Some(Dialog::Settings(p)) => draw_settings(frame, app, p.selected, middle),
         _ if app.help => draw_help(frame, app, middle),
         _ => {}
     }
+    app.set_menu_rows(menu_rows);
 }
 
 fn rect(a: TextArea) -> Rect {
@@ -899,11 +903,16 @@ fn popup(area: Rect, width: usize, rows: usize) -> Rect {
     }
 }
 
-fn draw_menu(frame: &mut Frame, menu: &Menu, area: Rect, base: Style) {
+/// Возвращает, где на экране пункты и номер первого из них.
+fn draw_menu(frame: &mut Frame, menu: &Menu, area: Rect, base: Style) -> (TextArea, usize) {
     let title = format!(" {} ", printable(&menu.title));
     let widest = menu.items.iter().map(|(name, _)| name.width()).max();
     let width = widest.unwrap_or(0).max(title.width()) + 4;
-    let rect = popup(area, width, menu.items.len());
+    let mut rect = popup(area, width, menu.items.len());
+    if let Some((x, y)) = menu.at {
+        rect.x = x.clamp(area.x, area.x + area.width - rect.width);
+        rect.y = y.clamp(area.y, area.y + area.height - rect.height);
+    }
     // В оглавлении большого файла тысячи строк, рисуются только видимые.
     let rows = rect.height.saturating_sub(2) as usize;
     let first = menu
@@ -930,6 +939,13 @@ fn draw_menu(frame: &mut Frame, menu: &Menu, area: Rect, base: Style) {
         .block(Block::bordered().title(title));
     frame.render_widget(Clear, rect);
     frame.render_widget(list, rect);
+    let inner = TextArea {
+        x: rect.x + 1,
+        y: rect.y + 1,
+        width: rect.width.saturating_sub(2),
+        height: rows as u16,
+    };
+    (inner, first)
 }
 
 fn draw_help(frame: &mut Frame, app: &App, area: Rect) {

@@ -98,7 +98,35 @@ const SOURCES: &[(&str, &str)] = &[
     ("pri", "qmake"),
     ("prf", "qmake"),
     ("cmake", "cmake"),
+    ("yaml", "yaml"),
+    ("yml", "yaml"),
+    ("dockerfile", "dockerfile"),
+    ("jenkinsfile", "jenkinsfile"),
+    ("groovy", "groovy"),
 ];
+
+/// Файлы, язык которых задан именем. После имени может идти уточнение через
+/// точку: `Dockerfile.dev`, `Jenkinsfile.release`.
+const NAMES: &[(&str, &str)] = &[
+    ("dockerfile", "dockerfile"),
+    ("containerfile", "dockerfile"),
+    ("jenkinsfile", "jenkinsfile"),
+];
+
+/// С такими расширениями это уже не `Dockerfile` и не `Jenkinsfile`.
+const NOT_VARIANTS: &[&str] = &["bak", "txt", "dockerignore"];
+
+fn language_by_name(path: &Path, name: &str) -> Option<&'static str> {
+    let name = name.to_lowercase();
+    let (_, lang) = NAMES.iter().find(|(base, _)| {
+        name.strip_prefix(base)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })?;
+    let other = name
+        .rsplit_once('.')
+        .is_some_and(|(_, e)| NOT_VARIANTS.contains(&e));
+    (!other && !crate::files::is_markdown(path)).then_some(*lang)
+}
 
 /// Файлы настроек bash без расширения.
 const BASH_NAMES: &[&str] = &[
@@ -125,7 +153,12 @@ pub fn language(path: &Path, first_line: impl FnOnce() -> String) -> Option<&'st
     if let Some(extension) = path.extension() {
         let extension = extension.to_str()?.to_lowercase();
         let found = SOURCES.iter().find(|(e, _)| *e == extension);
-        return found.map(|(_, lang)| *lang);
+        return found
+            .map(|(_, lang)| *lang)
+            .or_else(|| language_by_name(path, name));
+    }
+    if let Some(lang) = language_by_name(path, name) {
+        return Some(lang);
     }
     let line = first_line();
     let command = line.strip_prefix("#!")?.trim();
@@ -170,6 +203,8 @@ fn tone_at(tones: &LineTones, byte: usize) -> Tone {
 #[derive(Clone)]
 enum Engine {
     Syntect(ParseState, ScopeStack),
+    /// Groovy и слова конвейера Jenkins поверх него.
+    Jenkins(ParseState, ScopeStack),
     /// Своя подсветка PowerShell и qmake.
     Script(scripts::Language, scripts::State),
     /// Своя подсветка, без состояния между строками.
@@ -183,6 +218,9 @@ impl Engine {
             Some(Self::Mermaid)
         } else if let Some(language) = scripts::Language::find(lang) {
             Some(Self::Script(language, scripts::State::default()))
+        } else if lang.eq_ignore_ascii_case("jenkinsfile") {
+            let syntax = find_syntax("groovy")?;
+            Some(Self::Jenkins(ParseState::new(syntax), ScopeStack::new()))
         } else {
             let syntax = find_syntax(lang)?;
             Some(Self::Syntect(ParseState::new(syntax), ScopeStack::new()))
@@ -197,10 +235,91 @@ impl Engine {
         }
         match self {
             Self::Syntect(state, stack) => parse_line(state, stack, text),
+            Self::Jenkins(state, stack) => {
+                parse_line(state, stack, text).map(|tones| jenkins_words(&tones, text))
+            }
             Self::Script(language, state) => Some(scripts::tones(*language, state, text)),
             Self::Mermaid => Some(crate::mermaid::tones(text)),
         }
     }
+}
+
+/// Разделы и указания декларативного конвейера Jenkins.
+const JENKINS_SECTIONS: &[&str] = &[
+    "agent",
+    "allOf",
+    "always",
+    "anyOf",
+    "axes",
+    "axis",
+    "changed",
+    "cleanup",
+    "environment",
+    "exclude",
+    "excludes",
+    "expression",
+    "failFast",
+    "failure",
+    "fixed",
+    "input",
+    "libraries",
+    "matrix",
+    "node",
+    "not",
+    "options",
+    "parallel",
+    "parameters",
+    "pipeline",
+    "post",
+    "regression",
+    "script",
+    "stage",
+    "stages",
+    "steps",
+    "success",
+    "tools",
+    "triggers",
+    "unstable",
+    "unsuccessful",
+    "when",
+];
+
+/// Описание Groovy оставляет слова конвейера без цвета. Разделы выводятся как
+/// ключевые слова, а шаги (`sh '...'`, `echo(...)`, `dir('x') {`) как функции.
+fn jenkins_words(tones: &LineTones, text: &str) -> LineTones {
+    let mut bytes: Vec<Tone> = (0..text.len()).map(|b| tone_at(tones, b)).collect();
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut at = 0;
+    while let Some(start) = text[at..].find(part).map(|i| at + i) {
+        let end = text[start..]
+            .find(|c| !part(c))
+            .map_or(text.len(), |i| start + i);
+        at = end;
+        // `currentBuild.result` и `node.name`: поле и объект, а не раздел.
+        let field = text[..start].ends_with('.') || text[end..].starts_with('.');
+        if field || bytes[start..end].iter().any(|t| *t != Tone::Text) {
+            continue;
+        }
+        let word = &text[start..end];
+        let next = text[end..].trim_start().chars().next();
+        // `name: 'x'` и `x = 1`: имя параметра и переменная.
+        let named = matches!(next, Some(':' | '=' | ',' | ')' | ']'));
+        let tone = if JENKINS_SECTIONS.contains(&word) && !named {
+            Tone::Keyword
+        } else if matches!(next, Some('(' | '\'' | '"')) || (word == "checkout" && !named) {
+            Tone::Function
+        } else {
+            continue;
+        };
+        bytes[start..end].fill(tone);
+    }
+    let mut out: LineTones = vec![(0, bytes.first().copied().unwrap_or(Tone::Text))];
+    for (byte, tone) in bytes.into_iter().enumerate() {
+        if out.last().is_some_and(|last| last.1 != tone) {
+            out.push((byte, tone));
+        }
+    }
+    out
 }
 
 struct Progress {
@@ -411,11 +530,32 @@ mod tests {
             ("CMakeLists.txt", "cmake"),
             ("src/cmakelists.txt", "cmake"),
             ("FindFoo.cmake", "cmake"),
+            ("compose.yaml", "yaml"),
+            (".gitlab-ci.YML", "yaml"),
+            ("Dockerfile", "dockerfile"),
+            ("docker/Dockerfile.dev", "dockerfile"),
+            ("api.Dockerfile", "dockerfile"),
+            ("Containerfile", "dockerfile"),
+            ("Jenkinsfile", "jenkinsfile"),
+            ("ci/Jenkinsfile.release", "jenkinsfile"),
+            ("deploy.jenkinsfile", "jenkinsfile"),
+            ("vars/build.groovy", "groovy"),
+            ("Dockerfile.py", "python"),
         ] {
             assert_eq!(language(Path::new(name), none), Some(want), "{name}");
             assert!(Engine::new(want).is_some(), "{want}");
         }
-        for name in ["a.md", "a.txt", "a.json", "a.rs.bak", "CMakeLists.txt.bak"] {
+        for name in [
+            "a.md",
+            "a.txt",
+            "a.json",
+            "a.rs.bak",
+            "CMakeLists.txt.bak",
+            "Dockerfile.bak",
+            "Dockerfile.dockerignore",
+            "Jenkinsfile.md",
+            "Dockerfiles.x",
+        ] {
             assert_eq!(language(Path::new(name), none), None, "{name}");
         }
         for (line, want) in [
@@ -444,6 +584,9 @@ mod tests {
             "cmake" => "cmake",
             "powershell" => "powershell",
             "qmake" => "qmake",
+            "yaml" => "yaml",
+            "dockerfile" => "dockerfile",
+            "jenkinsfile" => "jenkinsfile",
             _ => "bash",
         }));
         let lines: Vec<&str> = text.lines().collect();
@@ -469,6 +612,63 @@ mod tests {
             .into_iter()
             .find(|t| marks[byte] == crate::style::Mark::tone(*t));
         tone.expect("one of the known tones")
+    }
+
+    #[test]
+    fn build_and_settings_files_are_colored() {
+        use Tone::{Comment, Function, Keyword, Number, String, Text, Type};
+        let check = |language: &str, text: &str, wanted: &[(usize, &str, Tone)]| {
+            let c = colors(language, text);
+            for (line, word, tone) in wanted {
+                let got = tone_of_word(&c, text, *line, word);
+                assert_eq!(got, *tone, "{language}:{line}: {word}");
+            }
+        };
+        check(
+            "yaml",
+            "# c\nkey: \"value\"\nitems:\n  - port: 80\n    on: true",
+            &[
+                (0, "# c", Comment),
+                (1, "key", Type),
+                (1, "\"value", String),
+                (3, "port", Type),
+                (3, "80", Number),
+                (4, "true", Number),
+            ],
+        );
+        check(
+            "dockerfile",
+            "# c\nFROM alpine:3 AS base\nRUN echo \"hi\"",
+            &[
+                (0, "# c", Comment),
+                (1, "FROM", Keyword),
+                (1, "AS", Keyword),
+                (2, "RUN", Keyword),
+                (2, "\"hi", String),
+            ],
+        );
+        check(
+            "jenkinsfile",
+            "// c\npipeline {\n  agent any\n  stages {\n    stage('Сборка') {\n      \
+             steps { sh \"make stage\" }\n  node.name = 1\n  tool(name: 'x', stage: 2)\n  \
+             def n = 5",
+            &[
+                (0, "// c", Comment),
+                (1, "pipeline", Keyword),
+                (2, "agent", Keyword),
+                (2, "any", Text),
+                (4, "stage", Keyword),
+                (4, "'Сборка", String),
+                (5, "steps", Keyword),
+                (5, "sh", Function),
+                (5, "stage", String),
+                (6, "node", Text),
+                (7, "tool", Function),
+                (7, "stage", Number),
+                (8, "def", Keyword),
+                (8, "5", Number),
+            ],
+        );
     }
 
     #[test]

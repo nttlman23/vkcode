@@ -31,6 +31,7 @@ impl App {
     /// Фоновая работа. Вызывается в каждом обороте основного цикла.
     pub fn tick(&mut self, now: Instant) {
         self.check_disk(now);
+        self.check_other_tabs(now);
         self.run_autosave(now);
         self.update_recovery(now);
         self.refresh_files(now);
@@ -200,11 +201,8 @@ impl App {
             Change::Touched(disk) => self.disk = Some(disk),
             // Ввод не в тексте, своих правок нет: спрашивать не о чем.
             Change::Content(_) if !self.text_focused() && !self.has_own_changes() => {
-                let follow = self.follow;
                 self.message = None;
-                self.take_disk();
-                // Прокрученное не возвращается к курсору.
-                self.follow = follow;
+                self.take_disk_quietly();
                 if self.message.is_none() {
                     self.message = Some(s.reloaded.into());
                 }
@@ -235,6 +233,38 @@ impl App {
                 self.disk_differs = true;
                 self.message = Some(s.gone_from_disk.into());
             }
+        }
+    }
+
+    /// Перечитывает файл, не возвращая прокрученное к курсору.
+    fn take_disk_quietly(&mut self) {
+        let follow = self.follow;
+        self.take_disk();
+        self.follow = follow;
+        self.view.clamp(&self.buffer);
+    }
+
+    /// Вкладки не в фокусе без своих правок следуют за файлами на диске, чтобы
+    /// при переходе к ним не было вопроса.
+    fn check_other_tabs(&mut self, now: Instant) {
+        if self.dialog.is_some() || self.help || !self.tabs.is_check_due(now, DISK_INTERVAL) {
+            return;
+        }
+        for at in self.outdated_tabs() {
+            self.with_tab(at, |app| {
+                // Строка состояния относится к документу в фокусе.
+                let message = app.message.take();
+                app.take_disk_quietly();
+                app.message = message;
+            });
+        }
+    }
+
+    /// Документ только что вышел из фона: изменённое до этого ещё фоновое.
+    pub(super) fn catch_up(&mut self) {
+        let Some(path) = &self.path else { return };
+        if !self.has_own_changes() && matches!(Disk::check(path, self.disk), Change::Content(_)) {
+            self.take_disk_quietly();
         }
     }
 

@@ -5,11 +5,14 @@ use std::time::{Duration, Instant};
 
 use super::{App, TextArea};
 use crate::command::Command;
-use crate::dialog::{Action, Ask, Dialog, Field, Location, Spot};
+use crate::config::FILES_WIDTH;
+use crate::dialog::{Action, Ask, Dialog, Field, Location, Menu, Spot};
 use crate::fileops::{self, BadName, Failure};
 use crate::files::{Kind, Row, Tree};
 use crate::i18n::Strings;
 use crate::key::{Chord, Key};
+use crate::settings::Values;
+use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 /// Как часто искать изменения в показанных каталогах.
 const REFRESH: Duration = Duration::from_secs(2);
@@ -28,6 +31,10 @@ pub struct Browser {
     next_refresh: Instant,
     /// Где панель на экране.
     area: TextArea,
+    /// Ширина, которую панель делит с текстом.
+    whole: u16,
+    /// Границу тянут мышью; настройки до этого.
+    drag: Option<Values>,
 }
 
 /// Место панели в рабочей области.
@@ -54,6 +61,8 @@ impl App {
             focused: true,
             next_refresh: Instant::now() + REFRESH,
             area: TextArea::default(),
+            whole: 0,
+            drag: None,
         });
         self.read_git();
     }
@@ -143,13 +152,20 @@ impl App {
         }
     }
 
-    /// Вызывается перед отрисовкой: где панель (без места: её нет) и где
-    /// начинается текст.
-    pub fn prepare_files(&mut self, area: Option<TextArea>, origin: u16, covered: bool) {
+    /// Вызывается перед отрисовкой: где панель (без места: её нет), где
+    /// начинается текст и сколько колонок у них вместе.
+    pub fn prepare_files(
+        &mut self,
+        area: Option<TextArea>,
+        origin: u16,
+        covered: bool,
+        whole: u16,
+    ) {
         self.origin = origin;
         self.covered = covered;
         if let Some(b) = &mut self.browser {
             b.area = area.unwrap_or_default();
+            b.whole = whole;
             // Первая строка: имя корня.
             b.tree.set_height(b.area.height.saturating_sub(1) as usize);
         }
@@ -430,6 +446,76 @@ impl App {
             self.activate_file();
         }
         true
+    }
+
+    /// Граница панели: её тянут левой кнопкой, ширина запоминается в конфиге.
+    /// `true`: событие её.
+    pub(super) fn files_border_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let free = self.dialog.is_none() && !self.help && !self.covered;
+        let Some(b) = self.browser.as_mut().filter(|b| b.shown) else {
+            return false;
+        };
+        let a = b.area;
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let on_border = a.width > 0
+                    && mouse.column == a.x + a.width - 1
+                    && (a.y..a.y + a.height).contains(&mouse.row);
+                b.drag = (free && on_border).then(|| self.values.clone());
+                b.drag.is_some()
+            }
+            MouseEventKind::Drag(MouseButton::Left) if b.drag.is_some() => {
+                // Тексту рядом остаётся не меньше MIN_TEXT.
+                let least = *FILES_WIDTH.start();
+                let most = b.whole.saturating_sub(MIN_TEXT).min(*FILES_WIDTH.end());
+                let width = (mouse.column + 1).saturating_sub(a.x);
+                self.values.files_width = width.min(most).max(least);
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) if b.drag.is_some() => {
+                let before = b.drag.take().expect("checked above");
+                if before != self.values
+                    && let Err(text) = self.store_settings(&before)
+                {
+                    self.message = Some(text);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Правая кнопка на файле или каталоге: меню с копированием пути.
+    pub(super) fn files_menu(&mut self, column: u16, row: u16) {
+        if self.dialog.is_some() || self.help {
+            return;
+        }
+        let Some(y) = self.files_row(column, row).filter(|y| *y > 0) else {
+            return;
+        };
+        let Some(b) = &mut self.browser else { return };
+        if !b.tree.click(y - 1) {
+            return;
+        }
+        b.focused = true;
+        let root = absolute(b.tree.root());
+        self.term_focus = None;
+        self.message = None;
+        let Some(entry) = self.chosen_entry() else {
+            return;
+        };
+        let full = absolute(&entry.path);
+        let short = full.strip_prefix(&root).unwrap_or(&full);
+        let copy = |path: &Path| Action::CopyPath(path.to_string_lossy().into_owned());
+        let s = self.lang.strings();
+        let items = vec![
+            (s.copy_relative.into(), copy(short)),
+            (s.copy_absolute.into(), copy(&full)),
+        ];
+        self.dialog = Some(Dialog::Menu(Menu {
+            at: Some((column, row)),
+            ..Menu::new(&entry.name, items)
+        }));
     }
 
     pub(super) fn files_wheel(&mut self, column: u16, row: u16, delta: isize) -> bool {

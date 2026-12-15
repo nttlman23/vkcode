@@ -13,7 +13,7 @@
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{App, TextArea, load};
 use crate::buffer::Buffer;
@@ -21,7 +21,7 @@ use crate::code::SourceColors;
 use crate::command::Mode;
 use crate::dialog::{Location, Spot, Then};
 use crate::encoding::{Enc, Format};
-use crate::file::Disk;
+use crate::file::{Change, Disk};
 use crate::mdline::States;
 use crate::pane::Pane;
 use crate::recovery::{Orphan, Recovery};
@@ -98,6 +98,23 @@ impl FilePart {
 
     fn is_modified(&self) -> bool {
         self.buffer.is_modified() || self.format != self.saved_format || self.disk_differs
+    }
+
+    /// На диске другое содержимое, а своих правок, которые жаль потерять, нет.
+    fn is_outdated(&mut self) -> bool {
+        let kept = self.disk_differs && self.disk.is_some();
+        let own = self.buffer.is_modified() || self.format != self.saved_format || kept;
+        let Some(path) = self.path.as_deref().filter(|_| !own) else {
+            return false;
+        };
+        match Disk::check(path, self.disk) {
+            Change::Content(_) => true,
+            Change::Touched(disk) => {
+                self.disk = Some(disk);
+                false
+            }
+            Change::None | Change::Gone => false,
+        }
     }
 }
 
@@ -178,6 +195,8 @@ pub struct Tabs {
     other_busy: bool,
     /// При выходе решено не сохранять эти файлы.
     discarded: Vec<u64>,
+    /// Когда снова искать изменения файлов не в фокусе.
+    next_check: Instant,
 }
 
 impl Default for Tabs {
@@ -194,6 +213,7 @@ impl Default for Tabs {
             dragging: false,
             other_busy: false,
             discarded: Vec::new(),
+            next_check: Instant::now(),
         }
     }
 }
@@ -362,6 +382,7 @@ impl App {
             .take()
             .unwrap_or_else(|| FilePart::blank(self.state_dir.as_deref()));
         self.swap_doc(Some(&mut file), &mut tab.view);
+        self.catch_up();
     }
 
     fn live_position(&self) -> (usize, usize) {
@@ -553,26 +574,53 @@ impl App {
         f(self);
         let all: Vec<_> = self.positions().collect();
         for at in all {
-            let blank = self.blank_view();
-            let Some(tab) = self.stashed_mut(at) else {
-                continue;
-            };
-            let Some(mut file) = tab.file.take() else {
-                continue;
-            };
-            let mut view = mem::replace(&mut tab.view, blank);
-            self.swap_doc(Some(&mut file), &mut view);
-            f(self);
-            self.swap_doc(Some(&mut file), &mut view);
-            if let Some(tab) = self.stashed_mut(at) {
-                tab.file = Some(file);
-                tab.view = view;
-            }
+            self.with_tab(at, &mut f);
         }
+    }
+
+    /// Выполняет `f` с файлом вкладки не в фокусе в полях. Вкладка без своего
+    /// файла пропускается.
+    pub(super) fn with_tab(&mut self, at: (usize, usize), f: impl FnOnce(&mut App)) {
+        let blank = self.blank_view();
+        let Some(tab) = self.stashed_mut(at) else {
+            return;
+        };
+        let Some(mut file) = tab.file.take() else {
+            return;
+        };
+        let mut view = mem::replace(&mut tab.view, blank);
+        self.swap_doc(Some(&mut file), &mut view);
+        f(self);
+        self.swap_doc(Some(&mut file), &mut view);
+        if let Some(tab) = self.stashed_mut(at) {
+            tab.file = Some(file);
+            tab.view = view;
+        }
+    }
+
+    /// Вкладки не в фокусе, файлы которых изменились на диске, а своих правок
+    /// в них нет.
+    pub(super) fn outdated_tabs(&mut self) -> Vec<(usize, usize)> {
+        let all: Vec<_> = self.positions().collect();
+        all.into_iter()
+            .filter(|at| {
+                let file = self.stashed_mut(*at).and_then(|t| t.file.as_mut());
+                file.is_some_and(FilePart::is_outdated)
+            })
+            .collect()
     }
 }
 
 impl Tabs {
+    /// Пора ли проверить файлы вкладок не в фокусе; следующий раз через `interval`.
+    pub(super) fn is_check_due(&mut self, now: Instant, interval: Duration) -> bool {
+        let due = now >= self.next_check;
+        if due {
+            self.next_check = now + interval;
+        }
+        due
+    }
+
     /// Виды вкладок не в фокусе.
     pub(super) fn views_mut(&mut self) -> impl Iterator<Item = &mut Viewport> {
         self.groups.iter_mut().flat_map(|g| {
