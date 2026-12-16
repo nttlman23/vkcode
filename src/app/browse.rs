@@ -113,7 +113,7 @@ impl App {
             }
             return;
         }
-        let file = self.path.as_deref().map(absolute);
+        let file = self.own_path().map(absolute);
         let opened = !self.browser.as_ref().is_some_and(|b| b.shown);
         if self.browser.is_none() {
             let dir = file.as_deref().and_then(Path::parent);
@@ -534,6 +534,7 @@ pub(super) fn works_in_files(command: Command) -> bool {
             | Command::Commands
             | Command::FindInFiles
             | Command::Help
+            | Command::Guide
             | Command::Settings
             | Command::LineNumbers
             | Command::Console

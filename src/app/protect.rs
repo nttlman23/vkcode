@@ -38,6 +38,7 @@ impl App {
         self.watch_console();
         self.collect_picks();
         self.watch_changes(now);
+        self.watch_guide();
     }
 
     /// Через сколько вызвать [`App::tick`], если ввода нет.

@@ -37,7 +37,7 @@ impl App {
         if let Some(b) = &self.browser {
             return b.tree.root().to_owned();
         }
-        let file = self.path.as_deref().map(absolute);
+        let file = self.own_path().map(absolute);
         let dir = file.as_deref().and_then(Path::parent);
         project::root_of(&dir.map_or_else(|| absolute(Path::new(".")), Path::to_owned))
     }

@@ -10,6 +10,7 @@ mod preferences;
 mod protect;
 pub mod shell;
 pub mod tabs;
+pub mod tour;
 
 use std::collections::HashSet;
 use std::io;
@@ -95,6 +96,8 @@ pub struct App {
     /// Первая показанная строка справки и сколько их не поместилось.
     pub help_top: usize,
     help_hidden: usize,
+    /// Знакомство с программой, пока оно идёт.
+    pub guide: Option<crate::guide::Guide>,
     pub should_quit: bool,
     /// Кодировка для следующей записи.
     pub format: Format,
@@ -255,6 +258,7 @@ impl App {
             help: false,
             help_top: 0,
             help_hidden: 0,
+            guide: None,
             should_quit: false,
             format: Format::UTF8,
             saved_format: Format::UTF8,
@@ -501,6 +505,7 @@ impl App {
             Input::Resize => {}
             Input::Focus(focus) => self.focus_changed(focus),
         }
+        self.watch_guide();
     }
 
     fn pasted(&mut self, text: &str, continued: bool) {
@@ -540,6 +545,9 @@ impl App {
         if let Some(dialog) = &mut self.dialog {
             let outcome = dialog.key(chord);
             return self.dialog_outcome(outcome);
+        }
+        if self.guide_key(chord) {
+            return;
         }
         let command = self.keymap.lookup(self.mode, chord);
         if let Some(place) = self.console_focus() {
@@ -681,6 +689,7 @@ impl App {
     fn mouse(&mut self, mouse: MouseEvent) {
         match mouse.kind {
             _ if self.menu_mouse(mouse) => {}
+            _ if self.guide_mouse(mouse) => {}
             _ if self.files_border_mouse(mouse) => {}
             _ if self.console_mouse(mouse) => {}
             _ if self.tabs_mouse(mouse) => {}
@@ -933,7 +942,11 @@ impl App {
                 self.help = true;
                 self.help_top = 0;
             }
-            Command::Quit => self.quit(),
+            Command::Guide => self.start_guide(),
+            Command::Quit => {
+                self.stop_guide();
+                self.quit();
+            }
             Command::QuickOpen => self.ask_file(),
             Command::Commands => self.ask_command(),
             Command::FindInFiles => self.ask_find(Ask::FindInFiles),
@@ -1188,6 +1201,9 @@ impl App {
             Action::Restore => self.restore(),
             Action::DropCopy => self.drop_copy(),
             Action::TakeDisk => self.take_disk(),
+            Action::StartGuide => self.start_guide(),
+            Action::SkipGuide => self.message = Some(self.guide_hint()),
+            Action::StopGuide => self.stop_guide(),
             Action::SaveAs => self.ask_path(Then::Stay),
             Action::CopyPath(text) => self.copy_text(&text),
             Action::Delete { path, trash } => self.delete_entry(&path, trash),
@@ -2114,6 +2130,59 @@ mod tests {
         app.tick(Instant::now());
         press(&mut app, "alt+n");
         assert!(app.message.as_deref().unwrap().contains("not in the last"));
+    }
+
+    #[test]
+    fn tour_is_done_by_using_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a.md"), "own\n").unwrap();
+        let mut app = launch(&root, &dir.path().join("state/vkcode"));
+        app.open_path(&root.join("a.md"));
+        app.offer_guide();
+        press(&mut app, "enter");
+        let at = |app: &App| app.guide.as_ref().map(|g| (g.step, g.done));
+        assert_eq!(at(&app), Some((0, 0)));
+        assert_eq!(app.own_path(), None);
+        type_in(&mut app, "x");
+        assert_eq!(at(&app), Some((0, 1)));
+        for (keys, want) in [
+            ("ctrl+s", (0, 2)),
+            ("ctrl+u f5", (1, 1)),
+            ("f5", (1, 2)),
+            ("ctrl+u f4", (2, 1)),
+            ("f4", (2, 2)),
+            ("ctrl+u ctrl+p", (3, 1)),
+            ("esc", (3, 2)),
+            // Шаг можно пропустить.
+            ("ctrl+u ctrl+u alt+p", (5, 1)),
+            ("esc", (5, 2)),
+        ] {
+            press(&mut app, keys);
+            draw(&mut app);
+            assert_eq!(at(&app), Some(want), "{keys}");
+        }
+        // Вкладки примера в запомненном сеансе нет.
+        app.emergency_save();
+        let mut other = launch(&root, &dir.path().join("state/vkcode"));
+        assert_eq!(tab_names(&other), ["[a.md]"]);
+        other.finish();
+        // Esc переспрашивает; по умолчанию знакомство продолжается.
+        press(&mut app, "esc enter");
+        assert!(app.guide.is_some());
+        type_in(&mut app, "y");
+        press(&mut app, "esc down enter");
+        assert!(app.guide.is_none() && app.dialog.is_none());
+        assert_eq!(tab_names(&app), ["[a.md]"]);
+        assert!(app.browser.as_ref().unwrap().shown, "the panel is back");
+        assert!(!dir.path().join("state/vkcode/guide").exists());
+        // Выход посреди знакомства о примере не спрашивает.
+        app.start_guide();
+        type_in(&mut app, "z");
+        press(&mut app, "ctrl+q");
+        assert!(app.should_quit);
+        assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "own\n");
     }
 
     /// Программа, запущенная в каталоге, со своим местом для состояния.

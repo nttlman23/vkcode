@@ -69,7 +69,15 @@ struct Home {
 }
 
 impl Home {
+    /// Программа здесь уже запускалась: знакомство не предлагается.
     fn new() -> Self {
+        let home = Self::fresh();
+        fs::create_dir_all(home.path("state/vkcode")).unwrap();
+        home
+    }
+
+    /// Чистая система.
+    fn fresh() -> Self {
         Self {
             dir: tempfile::tempdir().unwrap(),
             terminal: Terminal::Plain,
@@ -672,6 +680,8 @@ fn without_arguments_the_current_directory_is_shown() {
     let mut s = home.start(&[]);
     s.wait_for("ФАЙЛЫ");
     s.wait_for("заметка.md");
+    // Рядом лежит каталог состояния: к файлу переходит первая буква имени.
+    s.type_text("з");
     s.send(ENTER);
     s.wait_for("1 текст");
     s.quit();
@@ -756,6 +766,39 @@ fn without_a_trash_deleting_asks_again() {
     s.send(ENTER);
     s.wait_for("Удалено: лишний.md");
     assert!(!home.path("лишний.md").exists());
+    s.quit();
+}
+
+#[test]
+fn first_start_offers_a_tour_once() {
+    let home = Home::fresh();
+    fs::create_dir(home.path("дело")).unwrap();
+    home.write("дело/a.md", "мой текст\n");
+    let mut s = home.start(&[arg(&home.path("дело"))]);
+    s.wait_for("Показать основное?");
+    s.send(ENTER);
+    s.wait_for("Знакомство 1/6: Правка");
+    s.wait_for("# Пример");
+    s.type_text("x");
+    s.wait_for("✓ Напечатайте");
+    s.send(CTRL_S);
+    s.wait_for("Ctrl+U: дальше");
+    for step in 2..=6 {
+        s.send("\x15");
+        s.wait_for(&format!("Знакомство {step}/6"));
+    }
+    s.send("\x15");
+    s.wait_for("Знакомство: Готово");
+    s.send("\x15");
+    s.wait_for("Знакомство можно открыть");
+    s.quit();
+    assert!(!home.path("state/vkcode/guide").exists());
+    assert_eq!(home.read("дело/a.md"), "мой текст\n");
+    let mut s = home.start(&[arg(&home.path("дело"))]);
+    s.wait_for("ФАЙЛЫ");
+    s.wait("без вопроса", |s| {
+        !s.contains(0, "Добро пожаловать")
+    });
     s.quit();
 }
 

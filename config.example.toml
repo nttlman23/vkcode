@@ -84,6 +84,7 @@ italic = ["alt+i"]
 link = ["ctrl+k"]
 encoding = ["f8"]
 help = ["f1"]
+guide = []                     # знакомство с программой
 next_item = ["tab"]
 prev_item = ["shift+tab"]
 open_item = ["enter"]

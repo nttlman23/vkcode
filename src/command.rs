@@ -73,6 +73,7 @@ commands! {
     Link = "link",
     Encoding = "encoding",
     Help = "help",
+    Guide = "guide",
     NextItem = "next_item",
     PrevItem = "prev_item",
     OpenItem = "open_item",

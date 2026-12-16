@@ -72,6 +72,7 @@ const DEFAULTS: &[(Command, &[&str])] = &[
     (Command::Link, &["ctrl+k"]),
     (Command::Encoding, &["f8"]),
     (Command::Help, &["f1"]),
+    (Command::Guide, &[]),
     (Command::NextItem, &["tab"]),
     (Command::PrevItem, &["shift+tab"]),
     (Command::OpenItem, &["enter"]),
@@ -177,7 +178,9 @@ mod tests {
         let map = Keymap::default();
         assert_eq!(map.bindings.len(), total, "duplicate default binding");
         for command in Command::ALL {
-            assert!(!map.chords(*command).is_empty(), "{}", command.name());
+            // Знакомство нужно один раз: клавишу оно не занимает.
+            let bound = !map.chords(*command).is_empty();
+            assert!(bound || *command == Command::Guide, "{}", command.name());
             assert_eq!(Command::from_name(command.name()), Some(*command));
         }
     }

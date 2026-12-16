@@ -130,7 +130,7 @@ impl App {
             return;
         }
         let shown = self.new_file_dir();
-        let dir = console::start_dir(self.path.as_deref(), shown.as_deref());
+        let dir = console::start_dir(self.own_path(), shown.as_deref());
         let size = self.term(place).split.console;
         let (rows, cols) = (size.height.max(10), size.width.max(40));
         let waker = self.waker.clone();

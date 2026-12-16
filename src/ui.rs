@@ -53,6 +53,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let screen = frame.area();
     frame.buffer_mut().set_style(screen, app.theme.base());
 
+    let (body, strip) = split_guide(app, body);
+    if let Some(strip) = strip {
+        draw_guide(frame, app, strip);
+    }
+
     // Консоль справа на всю высоту; слева от неё консоль внизу, а над ней
     // документ и панель.
     let middle = body;
@@ -150,6 +155,125 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         _ => {}
     }
     app.set_menu_rows(menu_rows);
+}
+
+/// Колонки слева от текста полосы знакомства: рамка и отступ.
+const GUIDE_PAD: u16 = 2;
+
+fn guide_text(app: &App, width: u16) -> Vec<String> {
+    let Some(guide) = &app.guide else {
+        return Vec::new();
+    };
+    let room = width.saturating_sub(2 * GUIDE_PAD).max(1);
+    let text = guide.step().text(app.lang, &app.keymap);
+    crate::guide::wrap(&text, room as usize)
+}
+
+/// Отделяет внизу полосу знакомства: она ничего не закрывает.
+fn split_guide(app: &App, body: Rect) -> (Rect, Option<Rect>) {
+    let Some(guide) = &app.guide else {
+        return (body, None);
+    };
+    let rows = guide_text(app, body.width).len() + guide.step().tasks.len() + 2;
+    let height = (rows as u16).min(body.height / 2);
+    if height < 3 {
+        return (body, None);
+    }
+    let [body, strip] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(body);
+    (body, Some(strip))
+}
+
+fn draw_guide(frame: &mut Frame, app: &mut App, area: Rect) {
+    let Some(guide) = &app.guide else { return };
+    let s = app.lang.strings();
+    let plain = app.theme.style(Mark::TEXT);
+    let dim = app.theme.style(Mark::tone(Tone::Dim));
+    let done = app.theme.style(Mark::tone(Tone::String));
+    let strong = app.theme.style(Mark::tone(Tone::Heading).bold());
+
+    let step = guide.step();
+    let total = crate::guide::STEPS.len() - 1;
+    let title = match guide.is_last() {
+        true => format!(" {}: {} ", s.guide_title, step.title(app.lang)),
+        false => format!(
+            " {} {}/{total}: {} ",
+            s.guide_title,
+            guide.step + 1,
+            step.title(app.lang)
+        ),
+    };
+    let block = Block::bordered()
+        .border_style(strong)
+        .title(Line::styled(title, strong));
+    frame.render_widget(block.style(app.theme.base()), area);
+
+    let room = area.height.saturating_sub(2) as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    // На низком экране важнее задания.
+    let text = guide_text(app, area.width);
+    if text.len() + step.tasks.len() <= room || step.tasks.is_empty() {
+        lines.extend(text.into_iter().map(|l| Line::styled(l, plain)));
+    }
+    for (number, task) in step.tasks.iter().enumerate() {
+        let (sign, style) = match number.cmp(&guide.done) {
+            std::cmp::Ordering::Less => ("✓", done),
+            std::cmp::Ordering::Equal => ("▸", strong),
+            std::cmp::Ordering::Greater => ("·", dim),
+        };
+        let (key, text) = task.text(app.lang, &app.keymap);
+        let key = if key.is_empty() {
+            key
+        } else {
+            format!("{key}  ")
+        };
+        lines.push(Line::styled(format!("{sign} {key}{text}"), style));
+    }
+    let inner = Rect {
+        x: area.x + GUIDE_PAD.min(area.width),
+        y: area.y + 1,
+        width: area.width.saturating_sub(2 * GUIDE_PAD),
+        height: room as u16,
+    };
+    frame.render_widget(Paragraph::new(lines), inner);
+
+    // Клавиши на нижней рамке, по ним можно и щёлкнуть.
+    let next = match guide.is_ready() {
+        true if guide.is_last() => s.guide_stop,
+        true => s.guide_next,
+        false => s.guide_skip_step,
+    };
+    let stop = match app.console_focused() {
+        true => format!(" × {} ", s.guide_stop.to_lowercase()),
+        false => format!(" Esc: {} ", s.guide_stop.to_lowercase()),
+    };
+    let labels = [format!(" Ctrl+U: {} ", next.to_lowercase()), stop];
+    let styles = match guide.is_ready() {
+        true => [strong.patch(SELECTED), dim],
+        false => [plain, dim],
+    };
+    let only = guide.is_last();
+    // Клавиши открытого окна не для знакомства.
+    let covered = app.dialog.is_some() || app.help;
+    let y = area.y + area.height - 1;
+    let end = area.x + area.width.saturating_sub(1);
+    let mut x = area.x + GUIDE_PAD;
+    let mut buttons = [TextArea::default(); 2];
+    for (index, (label, style)) in labels.iter().zip(styles).enumerate() {
+        let width = label.width() as u16;
+        if covered || x + width > end || (only && index > 0) {
+            break;
+        }
+        frame.buffer_mut().set_string(x, y, label, style);
+        buttons[index] = TextArea {
+            x,
+            y,
+            width,
+            height: 1,
+        };
+        x += width + 1;
+    }
+    app.set_guide_buttons(buttons);
 }
 
 fn rect(a: TextArea) -> Rect {

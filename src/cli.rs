@@ -18,7 +18,7 @@ use crate::i18n::Lang;
 use crate::pane::Shown;
 use crate::style::Depth;
 use crate::term::{Events, Terminal};
-use crate::{code, config, diag, graphics, links, ui, update};
+use crate::{code, config, diag, graphics, guide, links, ui, update};
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -40,11 +40,14 @@ pub struct Args {
     /// Configuration file
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
+    /// Start with a short interactive tour
+    #[arg(long)]
+    pub guide: bool,
     /// Show what the terminal sends for each key and print the log on exit
-    #[arg(long, conflicts_with_all = ["file", "view", "line", "encoding"])]
+    #[arg(long, conflicts_with_all = ["file", "view", "line", "encoding", "guide"])]
     pub keys: bool,
     /// Download the latest release from GitHub and replace this program
-    #[arg(long, conflicts_with_all = ["file", "view", "line", "encoding", "keys"])]
+    #[arg(long, conflicts_with_all = ["file", "view", "line", "encoding", "keys", "guide"])]
     pub update: bool,
 }
 
@@ -70,6 +73,9 @@ pub fn run() -> io::Result<()> {
         None => (None, Some(PathBuf::from("."))),
         path => (path, None),
     };
+    let config_path = args.config.or_else(config::default_path);
+    let state_dir = config::state_dir();
+    let first = guide::is_first_start(state_dir.as_deref(), config_path.as_deref());
     let options = Options {
         path,
         dir,
@@ -78,15 +84,20 @@ pub fn run() -> io::Result<()> {
         encoding: args.encoding,
         line: args.line,
         config,
-        config_path: args.config.or_else(config::default_path),
+        config_path,
         warnings: warnings.clone(),
-        state_dir: config::state_dir(),
+        state_dir,
     };
     let mut app = App::open(
         options,
         Box::<clipboard::System>::default(),
         Box::new(links::System),
     )?;
+    if args.guide {
+        app.start_guide();
+    } else if first {
+        app.offer_guide();
+    }
     std::thread::spawn(code::warm_up);
     let stop = stop_signal()?;
     let result = guard(&mut app, |app| event_loop(app, &stop));

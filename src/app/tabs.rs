@@ -752,6 +752,7 @@ impl App {
 
     fn session_now(&self) -> Session {
         let absolute = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+        let sample = self.sample();
         let groups = (0..self.tabs.groups.len()).map(|g| {
             let group = &self.tabs.groups[g];
             let mut out = session::Group::default();
@@ -760,6 +761,9 @@ impl App {
                 let Some(path) = self.tab_path((g, i)) else {
                     continue;
                 };
+                if sample.as_ref() == Some(&path) {
+                    continue;
+                }
                 if i == group.active {
                     out.active = out.tabs.len();
                 }
@@ -956,6 +960,30 @@ impl App {
         self.tabs.focus = g;
         self.tabs.groups[g].active = i;
         self.put_live(*target);
+    }
+
+    /// Закрывает файл во всех вкладках без вопросов. Если он был в фокусе,
+    /// возвращает к `before`.
+    pub(super) fn close_file(&mut self, path: &Path, before: Option<&Path>) {
+        let Some(file_id) = self.open_file_id(path) else {
+            return;
+        };
+        let focus = match self.file_id == file_id {
+            true => before.and_then(|p| self.open_file_id(p)),
+            false => Some(self.file_id),
+        };
+        let position = |app: &App, id| {
+            let live = (app.file_id == id).then(|| app.live_position());
+            let mut all = app.positions();
+            live.or_else(|| all.find(|at| app.stashed(*at).is_some_and(|t| t.file_id == id)))
+        };
+        while let Some((g, i)) = position(self, file_id) {
+            self.switch_to(g, i);
+            self.close_tab_now();
+        }
+        if let Some((g, i)) = focus.and_then(|id| position(self, id)) {
+            self.switch_to(g, i);
+        }
     }
 
     // --- Выход ---
