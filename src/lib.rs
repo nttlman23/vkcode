@@ -4,6 +4,7 @@
 //! работа с терминалом собрана в `term`, отрисовка в `ui`.
 
 pub mod app;
+pub mod backup;
 pub mod brackets;
 pub mod buffer;
 pub mod changes;

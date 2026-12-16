@@ -1,11 +1,11 @@
-//! Защита данных: копии для восстановления, чужие изменения, `.bak`, автосохранение.
+//! Защита данных: копии для восстановления, чужие изменения, резервные копии, автосохранение.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{App, load};
+use crate::backup;
 use crate::buffer::Buffer;
 use crate::dialog::{Action, SaveJob, Then};
 use crate::encoding;
@@ -51,8 +51,7 @@ impl App {
         }
     }
 
-    /// Обычное завершение: копия для восстановления больше не нужна.
-    /// Штатный выход: копия для восстановления и копии `.bak` этого сеанса
+    /// Штатный выход: копия для восстановления и резервные копии этого сеанса
     /// больше не нужны.
     pub fn finish(&mut self) {
         self.store_session();
@@ -66,7 +65,7 @@ impl App {
         }
     }
 
-    /// Удаляет копии `.bak`, записанные в этом сеансе. Копия, которую с тех
+    /// Удаляет резервные копии, записанные в этом сеансе. Копия, которую с тех
     /// пор кто-то переписал, остаётся.
     fn remove_backups(&mut self) {
         for (path, sum) in self.backups.drain(..) {
@@ -93,7 +92,7 @@ impl App {
 
     /// Записывает копию несохранённых правок документа в фокусе.
     fn keep_copy(&mut self) -> Option<PathBuf> {
-        // Копии `.bak` остаются: выход не штатный.
+        // Резервные копии остаются: выход не штатный.
         if !self.is_modified() {
             self.clear_recovery();
             return None;
@@ -354,24 +353,27 @@ impl App {
 
     // --- Резервная копия ---
 
-    /// Копирует файл в `.bak` перед первой записью за сеанс.
+    /// Каталог резервных копий.
+    pub(super) fn backup_dir(&self) -> Option<PathBuf> {
+        Some(self.state_dir.as_ref()?.with_file_name("backups"))
+    }
+
+    /// Копирует файл перед первой записью за сеанс.
     pub(super) fn back_up(&mut self, path: &Path, new: &[u8]) -> Result<(), String> {
-        let Ok(real) = path.canonicalize() else {
+        let (Some(dir), Ok(real)) = (self.backup_dir(), path.canonicalize()) else {
             return Ok(());
         };
         if !self.backup || self.backed_up.contains(&real) {
             return Ok(());
         }
-        let Ok(Some((old, meta))) = file::read_with_meta(path) else {
+        let Ok(Some(old)) = file::read(path) else {
             return Ok(());
         };
         if old == new {
             return Ok(());
         }
-        let mut name = OsString::from(path);
-        name.push(".bak");
-        let name = PathBuf::from(name);
-        file::write_exact(&name, &old, Some((path, &meta))).map_err(|e| e.to_string())?;
+        let name = backup::file(&dir, &real);
+        backup::store(&name, &old).map_err(|e| e.to_string())?;
         self.backups.retain(|(p, _)| *p != name);
         self.backups.push((name, Sha256::digest(&old).into()));
         self.backed_up.insert(real);

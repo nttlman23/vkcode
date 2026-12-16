@@ -72,20 +72,13 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Записывает файл точно по этому пути: символическая ссылка заменяется, а не
-/// проходится. Права берутся у файла `like`.
-pub fn write_exact(
-    path: &Path,
-    bytes: &[u8],
-    like: Option<(&Path, &fs::Metadata)>,
-) -> io::Result<()> {
+/// проходится. Он доступен только владельцу.
+pub fn write_exact(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.is_dir() {
         return Err(io::Error::other("is a directory"));
     }
     let (file, temp) = create_temp(path, true)?;
-    fill(file, &temp, path, bytes, |file| match like {
-        Some((source, meta)) => copy_rights(source, file, meta),
-        None => Ok(()),
-    })
+    fill(file, &temp, path, bytes, |_| Ok(()))
 }
 
 /// Записывает файл, доступный только владельцу, через временный `temp`.
@@ -269,30 +262,6 @@ fn new_file(path: &Path, private: bool) -> io::Result<File> {
     #[cfg(not(unix))]
     let _ = private;
     options.open(path)
-}
-
-/// Права резервной копии. Владельца может не выйти сменить, для копии это не
-/// беда. Но без группы и списка доступа те же биты открыли бы её другим людям,
-/// тогда она остаётся доступной только владельцу.
-#[cfg(unix)]
-fn copy_rights(source: &Path, file: &File, meta: &fs::Metadata) -> io::Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
-    let (uid, gid) = (Some(meta.uid()), Some(meta.gid()));
-    let new = file.metadata()?;
-    let owned = (new.uid(), new.gid()) == (meta.uid(), meta.gid())
-        || fchown(file, uid, gid).is_ok()
-        || new.gid() == meta.gid()
-        || fchown(file, None, gid).is_ok();
-    if !owned || xattr::copy(source, file).is_err() {
-        return Ok(());
-    }
-    // Копию не запускают, особые биты ей не нужны.
-    file.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777))
-}
-
-#[cfg(not(unix))]
-fn copy_rights(_: &Path, file: &File, meta: &fs::Metadata) -> io::Result<()> {
-    file.set_permissions(meta.permissions())
 }
 
 #[cfg(unix)]
@@ -487,40 +456,6 @@ mod tests {
             assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o640);
         }
 
-        #[test]
-        fn copy_keeps_the_group_and_its_rights() {
-            let dir = dir();
-            let (path, copy) = (dir.path().join("a.md"), dir.path().join("a.md.bak"));
-            fs::write(&path, "text").unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-            let groups = std::process::Command::new("id").arg("-G").output().unwrap();
-            let groups = String::from_utf8(groups.stdout).unwrap();
-            for gid in groups.split_whitespace().map(|g| g.parse().unwrap()) {
-                std::os::unix::fs::chown(&path, None, Some(gid)).unwrap();
-                let meta = fs::metadata(&path).unwrap();
-                write_exact(&copy, b"text", Some((&path, &meta))).unwrap();
-                let made = fs::metadata(&copy).unwrap();
-                assert_eq!((made.gid(), made.mode() & 0o7777), (gid, 0o640));
-            }
-        }
-
-        #[test]
-        fn copy_is_private_when_the_group_cannot_be_kept() {
-            let dir = dir();
-            let copy = dir.path().join("copy");
-            // Чужой файл с доступом для группы и остальных.
-            let source = Path::new("/etc/passwd");
-            let meta = fs::metadata(source).unwrap();
-            assert_ne!(meta.mode() & 0o044, 0);
-            write_exact(&copy, b"text", Some((source, &meta))).unwrap();
-            let made = fs::metadata(&copy).unwrap();
-            // Суперпользователь и член группы могут её повторить.
-            if made.gid() != meta.gid() {
-                assert_eq!(made.mode() & 0o7777, 0o600);
-            }
-            assert_eq!(fs::read(&copy).unwrap(), b"text");
-        }
-
         /// Список доступа: владелец и пользователь 12345 читают и пишут, группа нет.
         #[cfg(target_os = "linux")]
         fn acl() -> Vec<u8> {
@@ -581,12 +516,6 @@ mod tests {
             }
             if with_user {
                 assert_eq!(get(&path, b"user.note").unwrap(), b"value");
-            }
-
-            let copy = dir.path().join("a.md.bak");
-            write_exact(&copy, b"old", Some((&path, &meta))).unwrap();
-            if with_acl {
-                assert_eq!(get(&copy, xattr::ACL), Some(acl()));
             }
         }
 

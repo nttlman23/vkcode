@@ -121,7 +121,7 @@ pub struct App {
     ask_later: bool,
     backup: bool,
     backed_up: HashSet<PathBuf>,
-    /// Копии `.bak` этого сеанса и сумма записанного: при штатном выходе
+    /// Резервные копии этого сеанса и сумма записанного: при штатном выходе
     /// удаляются, если их никто не поменял.
     backups: Vec<(PathBuf, [u8; 32])>,
     autosave: Option<Duration>,
@@ -325,6 +325,9 @@ impl App {
         app.offer_recovery();
         if let Some(dir) = &app.state_dir {
             recovery::clean(dir);
+        }
+        if let Some(dir) = app.backup_dir() {
+            crate::backup::clean(&dir, std::time::SystemTime::now());
         }
         if let (Some(root), Some(state)) = (&options.dir, &app.state_dir) {
             let dir = state.with_file_name("sessions");
@@ -3258,6 +3261,12 @@ mod tests {
             self.dir.path().join("state")
         }
 
+        /// Место резервной копии.
+        fn backup(&self) -> PathBuf {
+            let real = self.path.canonicalize().unwrap();
+            crate::backup::file(&self.dir.path().join("backups"), &real)
+        }
+
         fn copies(&self) -> usize {
             fs::read_dir(self.state()).map_or(0, Iterator::count)
         }
@@ -3439,7 +3448,7 @@ mod tests {
         assert!(app.dialog.is_none(), "asked once");
         press(&mut app, "ctrl+s");
         assert_eq!(s.disk(), "моё а\n");
-        let backup = s.dir.path().join("a.md.bak");
+        let backup = s.backup();
         assert_eq!(fs::read_to_string(backup).unwrap(), "чужое, длиннее\n");
     }
 
@@ -4234,7 +4243,7 @@ mod tests {
     #[test]
     fn backup_is_made_once_per_session() {
         let mut s = Session::new("первое");
-        let backup = s.dir.path().join("a.md.bak");
+        let backup = s.backup();
         let mut app = s.open();
         press(&mut app, "ctrl+s");
         assert!(!backup.exists(), "nothing changed, nothing to back up");
@@ -4243,6 +4252,7 @@ mod tests {
         type_in(&mut app, "2");
         press(&mut app, "ctrl+s");
         assert_eq!(fs::read_to_string(&backup).unwrap(), "первое");
+        assert!(!s.dir.path().join("a.md.bak").exists());
         // Штатный выход убирает копию сеанса.
         app.finish();
         assert!(!backup.exists());
@@ -4274,12 +4284,12 @@ mod tests {
     #[test]
     fn failed_backup_is_reported_but_text_is_saved() {
         let s = Session::new("а");
-        fs::create_dir(s.dir.path().join("a.md.bak")).unwrap();
+        fs::create_dir_all(s.backup()).unwrap();
         let mut app = s.open();
         type_in(&mut app, "x");
         press(&mut app, "ctrl+s");
         assert_eq!(s.disk(), "xа");
-        assert!(app.message.as_deref().unwrap().contains("no .bak copy"));
+        assert!(app.message.as_deref().unwrap().contains("no backup copy"));
     }
 
     #[cfg(unix)]
@@ -4287,9 +4297,10 @@ mod tests {
     fn backup_is_private_and_does_not_follow_links() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
         let s = Session::new("тайна");
-        fs::set_permissions(&s.path, fs::Permissions::from_mode(0o600)).unwrap();
-        let (backup, victim) = (s.dir.path().join("a.md.bak"), s.dir.path().join("victim"));
+        fs::set_permissions(&s.path, fs::Permissions::from_mode(0o644)).unwrap();
+        let (backup, victim) = (s.backup(), s.dir.path().join("victim"));
         fs::write(&victim, "не трогать").unwrap();
+        fs::create_dir(backup.parent().unwrap()).unwrap();
         symlink(&victim, &backup).unwrap();
         let mut app = s.open();
         type_in(&mut app, "x");

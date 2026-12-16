@@ -110,6 +110,13 @@ impl Home {
         fs::read_dir(dir).map_or(0, Iterator::count)
     }
 
+    /// Содержимое резервных копий.
+    fn backups(&self) -> Vec<Vec<u8>> {
+        let entries = fs::read_dir(self.path("state/vkcode/backups"));
+        let entries = entries.into_iter().flatten().flatten();
+        entries.map(|e| fs::read(e.path()).unwrap()).collect()
+    }
+
     /// Есть ли готовая копия. Число файлов этого не скажет: пока копия пишется,
     /// рядом с блокировкой лежит временный файл.
     fn has_copy(&self) -> bool {
@@ -493,12 +500,9 @@ fn encoding_and_line_ends_are_kept() {
     s.send(CTRL_S);
     let want = [b"\xc6".as_slice(), original].concat();
     s.wait("сохранение", |_| fs::read(&path).unwrap() == want);
-    assert_eq!(fs::read(home.path("a.md.bak")).unwrap(), original);
+    assert_eq!(home.backups(), [original]);
     s.quit();
-    assert!(
-        !home.path("a.md.bak").exists(),
-        "removed after a normal exit"
-    );
+    assert!(home.backups().is_empty(), "removed after a normal exit");
 }
 
 #[test]
@@ -759,15 +763,15 @@ fn without_a_trash_deleting_asks_again() {
 fn backup_is_removed_after_a_normal_exit() {
     let home = Home::new();
     let path = home.write("a.md", "было\n");
-    let backup = home.path("a.md.bak");
     let mut s = home.open(&[arg(&path)]);
     s.wait_for("1 было");
     s.type_text("x");
     s.send("\x13");
     s.wait_for("Сохранено");
-    assert_eq!(fs::read_to_string(&backup).unwrap(), "было\n");
+    assert_eq!(home.backups(), ["было\n".as_bytes()]);
+    assert!(!home.path("a.md.bak").exists(), "not beside the file");
     s.quit();
-    assert!(!backup.exists());
+    assert!(home.backups().is_empty());
 }
 
 #[test]
@@ -1308,10 +1312,9 @@ mod unix {
         s.type_text("x");
         s.send(CTRL_S);
         s.wait_file(&real, "xтайна\n");
-        assert_eq!(
-            fs::metadata(home.path("a.md.bak")).unwrap().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(home.backups(), ["тайна\n".as_bytes()]);
+        let backups = fs::metadata(home.path("state/vkcode/backups")).unwrap();
+        assert_eq!(backups.mode() & 0o777, 0o700);
         s.quit();
         assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
         assert_eq!(fs::metadata(&real).unwrap().mode() & 0o777, 0o600);
