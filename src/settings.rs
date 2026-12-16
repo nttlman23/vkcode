@@ -38,6 +38,7 @@ pub struct Values {
     pub files_all: bool,
     pub files_width: u16,
     pub files_git: bool,
+    pub restore_tabs: bool,
     /// Пустая строка: оболочка по умолчанию.
     pub console_shell: String,
     pub console_height: u16,
@@ -59,6 +60,7 @@ pub enum Item {
     FilesAll,
     FilesWidth,
     FilesGit,
+    RestoreTabs,
     ConsoleShell,
     ConsoleHeight,
     ConsoleWidth,
@@ -67,7 +69,7 @@ pub enum Item {
 }
 
 impl Item {
-    pub const ALL: [Item; 17] = [
+    pub const ALL: [Item; 18] = [
         Item::Language,
         Item::Theme,
         Item::TabWidth,
@@ -81,6 +83,7 @@ impl Item {
         Item::FilesAll,
         Item::FilesWidth,
         Item::FilesGit,
+        Item::RestoreTabs,
         Item::ConsoleShell,
         Item::ConsoleHeight,
         Item::ConsoleWidth,
@@ -127,6 +130,7 @@ impl Values {
             files_all: config.files_all,
             files_width: config.files_width,
             files_git: config.files_git,
+            restore_tabs: config.restore_tabs,
             console_shell: config.console_shell.clone(),
             console_height: config.console_height,
             console_width: config.console_width,
@@ -164,6 +168,7 @@ impl Values {
             }
             Item::FilesAll => self.files_all = !self.files_all,
             Item::FilesGit => self.files_git = !self.files_git,
+            Item::RestoreTabs => self.restore_tabs = !self.restore_tabs,
             Item::FilesWidth => {
                 let all: Vec<u16> = FILES_WIDTH.step_by(FILES_STEP as usize).collect();
                 self.files_width = neighbour(&all, self.files_width, forward);
@@ -217,6 +222,7 @@ impl Values {
             ),
             (Some("files"), "all", self.files_all.into()),
             (Some("files"), "git", self.files_git.into()),
+            (Some("files"), "restore_tabs", self.restore_tabs.into()),
             (
                 Some("files"),
                 "width",

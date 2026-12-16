@@ -40,6 +40,8 @@ pub struct Config {
     pub files_width: u16,
     /// Показывать в панели состояние git.
     pub files_git: bool,
+    /// Открывать вкладки прошлого сеанса в этом каталоге.
+    pub restore_tabs: bool,
     /// Пустая строка: оболочка по умолчанию.
     pub console_shell: String,
     /// Доля консоли, проценты.
@@ -75,6 +77,7 @@ impl Default for Config {
             files_all: false,
             files_width: 30,
             files_git: true,
+            restore_tabs: true,
             console_shell: String::new(),
             console_height: 50,
             console_width: 50,
@@ -277,6 +280,7 @@ impl Reader {
             match key.as_str() {
                 "all" => self.set(&place, v.as_bool(), |c, b| c.files_all = b),
                 "git" => self.set(&place, v.as_bool(), |c, b| c.files_git = b),
+                "restore_tabs" => self.set(&place, v.as_bool(), |c, b| c.restore_tabs = b),
                 "width" => {
                     let (min, max) = (*FILES_WIDTH.start(), *FILES_WIDTH.end());
                     let width = number(v, min.into(), max.into());

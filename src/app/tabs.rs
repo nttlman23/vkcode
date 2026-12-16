@@ -25,7 +25,8 @@ use crate::file::{Change, Disk};
 use crate::mdline::States;
 use crate::pane::Pane;
 use crate::recovery::{Orphan, Recovery};
-use crate::view::Viewport;
+use crate::session::{self, Session};
+use crate::view::{Place, Viewport};
 
 /// Доля левой половины, проценты: по умолчанию и пределы.
 pub const RATIO: u16 = 50;
@@ -70,6 +71,7 @@ pub(super) struct FilePart {
     recovery: Option<Recovery>,
     recovery_failed: bool,
     orphan: Option<Orphan>,
+    ask_later: bool,
     autosave_state: Option<super::protect::Autosave>,
 }
 
@@ -94,6 +96,7 @@ impl FilePart {
             recovery: state_dir.map(|dir| Recovery::new(dir.to_owned(), None)),
             recovery_failed: false,
             orphan: None,
+            ask_later: false,
             autosave_state: None,
         }
     }
@@ -268,7 +271,7 @@ impl App {
         exchange!(self, f;
             file_id, path, buffer, states, colors, colors_unfinished, format,
             saved_format, indent_rules, forced, lossy, disk, disk_differs, next_check, recovery,
-            recovery_failed, orphan, autosave_state,
+            recovery_failed, orphan, ask_later, autosave_state,
         );
     }
 
@@ -385,6 +388,9 @@ impl App {
             .unwrap_or_else(|| FilePart::blank(self.state_dir.as_deref()));
         self.swap_doc(Some(&mut file), &mut tab.view);
         self.catch_up();
+        if self.ask_later {
+            self.ask_recovery();
+        }
     }
 
     fn live_position(&self) -> (usize, usize) {
@@ -673,7 +679,10 @@ impl App {
     /// второй вид уже открытого в другой половине или новая вкладка.
     /// `false`: открыть не удалось, причина в сообщении.
     pub(super) fn open_path(&mut self, path: &Path) -> bool {
-        let g = self.tabs.focus;
+        self.open_path_in(self.tabs.focus, path)
+    }
+
+    fn open_path_in(&mut self, g: usize, path: &Path) -> bool {
         let here = (0..self.tabs.groups[g].slots.len())
             .find(|&i| self.tab_path((g, i)).is_some_and(|p| same_file(&p, path)));
         if let Some(i) = here {
@@ -709,7 +718,7 @@ impl App {
                 return false;
             }
         };
-        if !self.is_blank() {
+        if !self.is_blank() || g != self.tabs.focus {
             let file = FilePart::blank(self.state_dir.as_deref());
             let tab = Tab {
                 file_id: file.file_id,
@@ -724,6 +733,127 @@ impl App {
         self.pane.reset(Some(path.to_owned()));
         self.open_other(path.to_owned(), loaded);
         true
+    }
+
+    // --- Вкладки между запусками ---
+
+    /// Запоминает открытые файлы каталога, с которым запущена программа.
+    pub(super) fn store_session(&self) {
+        let Some(file) = self.session.as_deref() else {
+            return;
+        };
+        if self.values.restore_tabs {
+            session::store(file, &self.session_now());
+        }
+    }
+
+    fn session_now(&self) -> Session {
+        let absolute = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+        let groups = (0..self.tabs.groups.len()).map(|g| {
+            let group = &self.tabs.groups[g];
+            let mut out = session::Group::default();
+            for i in 0..group.slots.len() {
+                // Безымянного документа на диске нет, его хранит восстановление.
+                let Some(path) = self.tab_path((g, i)) else {
+                    continue;
+                };
+                if i == group.active {
+                    out.active = out.tabs.len();
+                }
+                let (cursor, top, mode) = match self.stashed((g, i)) {
+                    Some(tab) => (tab.view.caret.0, tab.view.view.top.line, tab.view.mode),
+                    None => (self.buffer.cursor(), self.view.top.line, self.mode),
+                };
+                out.tabs.push(session::Tab {
+                    path: absolute(path),
+                    cursor,
+                    top,
+                    view: mode == Mode::View,
+                });
+            }
+            out
+        });
+        Session {
+            groups: groups.collect(),
+            focus: self.tabs.focus,
+            ratio: self.tabs.ratio,
+        }
+    }
+
+    /// Открывает вкладки прошлого сеанса. Исчезнувшие файлы пропускаются.
+    pub(super) fn restore_session(&mut self) {
+        let saved = self.session.as_deref().filter(|_| self.values.restore_tabs);
+        let Some(saved) = saved.and_then(session::load) else {
+            return;
+        };
+        // Найдены правки безымянного документа: о них спрашивают первыми.
+        let unnamed = self.orphan.is_some();
+        let message = self.message.clone();
+        let mut focus = None;
+        let mut actives = Vec::new();
+        for (number, group) in saved.groups.iter().enumerate() {
+            let mut g = None;
+            let mut active = None;
+            for (i, tab) in group.tabs.iter().enumerate() {
+                if !tab.path.is_file() {
+                    continue;
+                }
+                // Вторая половина появляется вместе с первым файлом в ней.
+                if g.is_none() && !actives.is_empty() {
+                    self.tabs.groups.push(Group {
+                        slots: Vec::new(),
+                        active: 0,
+                    });
+                }
+                let at = *g.get_or_insert(self.tabs.groups.len() - 1);
+                if !self.open_path_in(at, &tab.path) {
+                    continue;
+                }
+                let len = self.buffer.len();
+                self.buffer.set_caret((tab.cursor.min(len), None));
+                self.view.top = Place {
+                    line: tab.top.min(self.buffer.line_count() - 1),
+                    row: 0,
+                };
+                self.mode = if tab.view { Mode::View } else { Mode::Edit };
+                if tab.view {
+                    self.enter_view();
+                }
+                if i == group.active || active.is_none() {
+                    active = Some(self.live_position());
+                }
+            }
+            if let Some(active) = active {
+                actives.push(active);
+                if number == saved.focus {
+                    focus = Some(active);
+                }
+            }
+        }
+        // Вторая половина могла остаться без файлов, если они не прочитались.
+        if self.tabs.groups.last().is_some_and(|g| g.slots.is_empty()) {
+            self.tabs.groups.pop();
+        }
+        for &(g, i) in &actives {
+            self.switch_to(g, i);
+        }
+        if let Some((g, i)) = focus {
+            self.switch_to(g, i);
+        }
+        self.tabs.ratio = saved.ratio.clamp(RATIO_MIN, RATIO_MAX);
+        if unnamed {
+            self.switch_to(0, 0);
+        }
+        if !actives.is_empty() {
+            self.leave_files();
+        }
+        // О правках прерванного сеанса каждый файл спросит, когда до него дойдут.
+        self.dialog = None;
+        self.message = message;
+        self.each_file(|app| app.ask_later = app.orphan.is_some());
+        if self.ask_later {
+            self.ask_recovery();
+        }
     }
 
     // --- Команды ---

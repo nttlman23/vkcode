@@ -37,6 +37,7 @@ use crate::mdline::States;
 use crate::pane::{Pane, Shown};
 use crate::recovery::{self, Orphan, Recovery};
 use crate::search::{Query, Search};
+use crate::session;
 use crate::settings::Values;
 use crate::style::Theme;
 use crate::view::{Place, Viewport};
@@ -114,6 +115,8 @@ pub struct App {
     recovery: Option<Recovery>,
     recovery_failed: bool,
     orphan: Option<Orphan>,
+    /// О найденных правках спросить, когда документ будет в фокусе.
+    ask_later: bool,
     backup: bool,
     backed_up: HashSet<PathBuf>,
     /// Копии `.bak` этого сеанса и сумма записанного: при штатном выходе
@@ -165,6 +168,8 @@ pub struct App {
     /// Обход файлов проекта для окна выбора.
     job: Option<crate::project::Job>,
     last_find: Option<pick::LastFind>,
+    /// Где хранятся вкладки каталога, с которым запущена программа.
+    session: Option<PathBuf>,
     /// Вкладки не в фокусе и половины поля.
     tabs: tabs::Tabs,
     /// Пункты меню на экране и номер первого из них.
@@ -261,6 +266,7 @@ impl App {
             recovery,
             recovery_failed: false,
             orphan: None,
+            ask_later: false,
             backup: config.backup,
             backed_up: HashSet::new(),
             backups: Vec::new(),
@@ -294,6 +300,7 @@ impl App {
             waker: None,
             job: None,
             last_find: None,
+            session: None,
             tabs: tabs::Tabs::default(),
             menu_rows: None,
         };
@@ -315,6 +322,11 @@ impl App {
         app.offer_recovery();
         if let Some(dir) = &app.state_dir {
             recovery::clean(dir);
+        }
+        if let (Some(root), Some(state)) = (&options.dir, &app.state_dir) {
+            let dir = state.with_file_name("sessions");
+            app.session = Some(session::file(&dir, root));
+            app.restore_session();
         }
         Ok(app)
     }
@@ -2025,6 +2037,116 @@ mod tests {
         };
         let has = |name: &str| p.items.iter().any(|i| i.text == name);
         assert!(has("Undo") && !has("Toggle task") && !has("All commands"));
+    }
+
+    /// Программа, запущенная в каталоге, со своим местом для состояния.
+    fn launch(root: &Path, state: &Path) -> App {
+        let options = Options {
+            path: None,
+            dir: Some(root.to_owned()),
+            mode: Mode::Edit,
+            lang: Lang::En,
+            encoding: None,
+            line: None,
+            config: Config::default(),
+            config_path: None,
+            warnings: Vec::new(),
+            state_dir: Some(state.join("recovery")),
+        };
+        let mut app =
+            App::open(options, Box::<Local>::default(), Box::<Opened>::default()).unwrap();
+        draw(&mut app);
+        app
+    }
+
+    fn tab_names(app: &App) -> Vec<String> {
+        (0..app.group_count())
+            .map(|g| {
+                let name = |t: &tabs::TabTitle| match t.active {
+                    true => format!("[{}]", t.name),
+                    false => t.name.clone(),
+                };
+                let names: Vec<_> = app.tab_titles(g).iter().map(name).collect();
+                names.join(" ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tabs_come_back_on_the_next_start() {
+        let dir = project();
+        let state = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        let mut app = launch(dir.path(), state.path());
+        assert!(app.files_focused());
+        for name in ["readme.md", "src/main.rs", "src/run.rs"] {
+            assert!(app.open_path(&file(name)));
+        }
+        app.leave_files();
+        draw(&mut app);
+        press(
+            &mut app,
+            "down right right ctrl+pageup down end ctrl+\\ ctrl+home",
+        );
+        let names = tab_names(&app);
+        assert_eq!(names, ["readme.md [main.rs] run.rs", "[main.rs]"]);
+        app.finish();
+
+        let mut app = launch(dir.path(), state.path());
+        assert_eq!(tab_names(&app), names);
+        assert_eq!(app.focused_group(), 1);
+        assert!(!app.files_focused() && app.dialog.is_none() && !app.is_modified());
+        assert_eq!(app.cursor_line_column(), (1, 1));
+        press(&mut app, "ctrl+\\");
+        assert_eq!(app.cursor_line_column(), (2, 11));
+        press(&mut app, "ctrl+pagedown");
+        assert_eq!(app.cursor_line_column(), (2, 3));
+        app.finish();
+
+        // Файлов больше нет: вкладки пропускаются, пустой половины не остаётся.
+        fs::remove_file(file("src/main.rs")).unwrap();
+        let mut app = launch(dir.path(), state.path());
+        assert_eq!(tab_names(&app), ["readme.md [run.rs]"]);
+        // Отказ от восстановления.
+        app.finish();
+        press(&mut app, "ctrl+w ctrl+w");
+        app.values.restore_tabs = false;
+        app.restore_session();
+        assert_eq!(tab_names(&app), ["[untitled]"]);
+        app.values.restore_tabs = true;
+        app.restore_session();
+        assert_eq!(tab_names(&app), ["readme.md [run.rs]"]);
+        // В другом каталоге своё.
+        let app = launch(&dir.path().join("src"), state.path());
+        assert_eq!(tab_names(&app), ["[untitled]"]);
+    }
+
+    #[test]
+    fn unsaved_text_is_offered_tab_by_tab_after_a_crash() {
+        let dir = project();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = launch(dir.path(), state.path());
+        for name in ["readme.md", "src/main.rs"] {
+            assert!(app.open_path(&dir.path().join(name)));
+            app.leave_files();
+            type_in(&mut app, "my ");
+        }
+        app.emergency_save().unwrap();
+        drop(app);
+
+        let mut app = launch(dir.path(), state.path());
+        assert_eq!(tab_names(&app), ["readme.md [main.rs]"]);
+        assert!(menu_title(&app).contains("Unsaved changes found"));
+        press(&mut app, "enter");
+        assert!(app.buffer.text().starts_with("my fn main"));
+        press(&mut app, "ctrl+pageup");
+        assert!(menu_title(&app).contains("Unsaved changes found"));
+        // «Не сейчас»: при возвращении вопрос не повторяется.
+        press(&mut app, "down enter ctrl+pagedown");
+        assert!(app.dialog.is_none());
+        press(&mut app, "ctrl+pageup");
+        assert!(app.dialog.is_none());
+        assert!(app.buffer.text().starts_with("# Run"));
     }
 
     #[test]
@@ -3991,7 +4113,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = in_directory(dir.path());
         fs::write(dir.path().join("x.png"), "").unwrap();
-        press(&mut app, "f9 end up up up up right");
+        press(&mut app, "f9 end up up up up up right");
         assert!(!app.values.files_git, "git is switched off");
         press(&mut app, "right up up right");
         let tree = &app.browser.as_ref().unwrap().tree;

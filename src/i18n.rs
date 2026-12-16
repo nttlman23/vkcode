@@ -589,6 +589,7 @@ impl Lang {
             Item::FilesAll => ("Панель: все файлы", "Panel: all files"),
             Item::FilesWidth => ("Панель: ширина", "Panel: width"),
             Item::FilesGit => ("Панель: состояние git", "Panel: git status"),
+            Item::RestoreTabs => ("Вкладки прошлого сеанса", "Reopen last tabs"),
             Item::ConsoleShell => ("Консоль: оболочка", "Console: shell"),
             Item::ConsoleHeight => ("Консоль: высота, %", "Console: height, %"),
             Item::ConsoleWidth => ("Консоль справа: ширина, %", "Side console: width, %"),
@@ -627,6 +628,7 @@ impl Lang {
             Item::FilesAll => flag(values.files_all),
             Item::FilesWidth => values.files_width.to_string(),
             Item::FilesGit => flag(values.files_git),
+            Item::RestoreTabs => flag(values.restore_tabs),
             Item::ConsoleShell if values.console_shell.is_empty() => {
                 format!("{} ({})", s.auto, crate::console::default_shell())
             }

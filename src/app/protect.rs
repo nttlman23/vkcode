@@ -54,6 +54,7 @@ impl App {
     /// Штатный выход: копия для восстановления и копии `.bak` этого сеанса
     /// больше не нужны.
     pub fn finish(&mut self) {
+        self.store_session();
         self.each_file(App::clear_recovery);
         self.remove_backups();
     }
@@ -80,6 +81,7 @@ impl App {
     /// Аварийное завершение. Возвращает путь к копии несохранённых правок
     /// документа в фокусе, а без них первой из других вкладок.
     pub fn emergency_save(&mut self) -> Option<PathBuf> {
+        self.store_session();
         let mut kept = None;
         self.each_file(|app| {
             let path = app.keep_copy();
@@ -138,11 +140,19 @@ impl App {
         if orphan.text == self.buffer.text() {
             return orphan.remove();
         }
-        let mut title = format!("{}: {}", s.found_recovery, self.age(&orphan));
+        self.orphan = Some(orphan);
+        self.ask_recovery();
+    }
+
+    /// Спрашивает о найденных правках документа в фокусе.
+    pub(super) fn ask_recovery(&mut self) {
+        self.ask_later = false;
+        let Some(orphan) = &self.orphan else { return };
+        let s = self.lang.strings();
+        let mut title = format!("{}: {}", s.found_recovery, self.age(orphan));
         if orphan.meta.base != self.disk.map(|d| d.hash) {
             title = format!("{title}; {}", s.changed_since);
         }
-        self.orphan = Some(orphan);
         self.menu(
             &title,
             vec![

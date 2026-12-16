@@ -37,6 +37,7 @@ pub mod project;
 pub mod recovery;
 pub mod scripts;
 pub mod search;
+pub mod session;
 pub mod settings;
 pub mod style;
 pub mod term;
