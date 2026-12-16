@@ -18,6 +18,9 @@ const INTERVAL: Duration = Duration::from_secs(3);
 const MAX_LINES: usize = 50_000;
 /// Сравнение идёт при наборе: дольше этого оно становится приблизительным.
 const BUDGET: Duration = Duration::from_millis(20);
+/// Столько разных строк сравниваются точно: это быстро, а время могло уйти, пока
+/// работали другие программы.
+const EXACT_LINES: usize = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sign {
@@ -77,19 +80,21 @@ fn decode(bytes: &[u8], enc: Enc) -> Vec<String> {
     text.split('\n').map(line).collect()
 }
 
-/// Отличия `new` от `old` по строкам.
-fn compare(old: &[&str], new: &[&str]) -> Vec<Hunk> {
+/// Отличия `new` от `old` по строкам. После `deadline` они приблизительные:
+/// соседние сливаются в одно.
+fn compare(old: &[&str], new: &[&str], deadline: Instant) -> Vec<Hunk> {
     // Обычно меняется малая часть: одинаковое по краям не сравнивается.
     let pairs = || old.iter().zip(new);
     let head = pairs().take_while(|(a, b)| a == b).count();
     let room = old.len().min(new.len()) - head;
     let ends = old.iter().rev().zip(new.iter().rev());
     let tail = ends.take(room).take_while(|(a, b)| a == b).count();
+    let small = old.len() + new.len() - 2 * (head + tail) <= EXACT_LINES;
     let ops = capture_diff_slices_deadline(
         Algorithm::Myers,
         &old[head..old.len() - tail],
         &new[head..new.len() - tail],
-        Some(Instant::now() + BUDGET),
+        (!small).then_some(deadline),
     );
     let changed = ops.iter().filter(|op| !matches!(op, DiffOp::Equal { .. }));
     let shifted = |r: Range<usize>| r.start + head..r.end + head;
@@ -183,7 +188,7 @@ impl Changes {
         let new: Vec<_> = buffer.line_heads(0, usize::MAX).collect();
         let new: Vec<&str> = new.iter().map(|l| &**l).collect();
         let old: Vec<&str> = base.lines.iter().map(String::as_str).collect();
-        self.hunks = compare(&old, &new);
+        self.hunks = compare(&old, &new, Instant::now() + BUDGET);
     }
 
     pub fn hunks(&self) -> &[Hunk] {
@@ -260,6 +265,14 @@ mod tests {
         assert_eq!(c.sign(0), Some(Removed));
         // Другие переводы строк не отличие.
         assert!(changes("a\r\nb\r\n", "a\nb\n").0.hunks().is_empty());
+    }
+
+    #[test]
+    fn small_difference_is_exact_on_a_busy_computer() {
+        let old = ["a", "b", "}", "", "c"];
+        let new = ["a", "b2", "}", "new", "", "c"];
+        let late = Instant::now() - Duration::from_secs(1);
+        assert_eq!(compare(&old, &new, late).len(), 2);
     }
 
     #[test]
