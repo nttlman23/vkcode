@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use crate::buffer::Eol;
 use crate::encoding::{Enc, Format};
 use crate::key::{Chord, Key};
+use crate::picker::Picker;
 use crate::settings::Values;
 
 /// На сколько пунктов сдвигают меню PgUp и PgDn.
@@ -96,6 +97,8 @@ pub enum Ask {
     SavePath(Then),
     GotoLine,
     Find,
+    /// Что искать во всех файлах проекта.
+    FindInFiles,
     ReplaceFind,
     ReplaceWith,
     /// Имя нового файла или каталога в этом каталоге.
@@ -136,6 +139,8 @@ pub enum Dialog {
     Menu(Menu),
     Replace(Replacing),
     Settings(Preferences),
+    /// Выбор из списка с отбором.
+    Pick(Picker),
 }
 
 /// Что получилось после нажатия.
@@ -234,8 +239,8 @@ impl Dialog {
         match self {
             Dialog::Field(field) => field.key(chord),
             Dialog::Menu(menu) => menu.key(chord),
-            // Клавиши замены и настроек обрабатывает приложение.
-            Dialog::Replace(_) | Dialog::Settings(_) => Outcome::Open,
+            // Клавиши остальных обрабатывает приложение.
+            Dialog::Replace(_) | Dialog::Settings(_) | Dialog::Pick(_) => Outcome::Open,
         }
     }
 }

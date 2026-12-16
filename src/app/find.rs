@@ -28,7 +28,9 @@ impl App {
         let Some(Dialog::Field(field)) = &self.dialog else {
             return false;
         };
-        if !matches!(field.ask, Ask::Find | Ask::ReplaceFind) || chord.mods != alt {
+        if !matches!(field.ask, Ask::Find | Ask::ReplaceFind | Ask::FindInFiles)
+            || chord.mods != alt
+        {
             return false;
         }
         match chord.key {
@@ -47,6 +49,7 @@ impl App {
         if let Some(Dialog::Field(field)) = &mut self.dialog {
             let name = match field.ask {
                 Ask::ReplaceFind => s.replace_what,
+                Ask::FindInFiles => s.find_in_files,
                 _ => s.find,
             };
             field.title = format!(
@@ -57,7 +60,7 @@ impl App {
     }
 
     /// Принимает запрос. При ошибке в выражении запрос остаётся открытым.
-    fn set_query(&mut self, ask: Ask, text: String) -> bool {
+    pub(super) fn set_query(&mut self, ask: Ask, text: String) -> bool {
         let query = Query {
             text,
             ..self.query.clone()
@@ -160,6 +163,16 @@ impl App {
         let end = self.buffer.pos_of_byte(hit.end);
         self.move_to(start, false);
         self.move_to(end, true);
+    }
+
+    /// Выделяет первое совпадение на строке курсора.
+    pub(super) fn select_match_on_line(&mut self) {
+        let Some(search) = &self.search else { return };
+        let text = self.buffer.text();
+        let from = self.buffer.byte_of(self.buffer.cursor());
+        if let Some(hit) = search.next(&text, from) {
+            self.select_bytes(&hit);
+        }
     }
 
     // --- Замена ---

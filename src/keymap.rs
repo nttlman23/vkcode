@@ -38,6 +38,8 @@ const DEFAULTS: &[(Command, &[&str])] = &[
     (Command::Save, &["ctrl+s", "f2"]),
     (Command::SaveAs, &["f12"]),
     (Command::Quit, &["ctrl+q", "f10"]),
+    (Command::QuickOpen, &["ctrl+p"]),
+    (Command::Commands, &["alt+p"]),
     (Command::Files, &["f4", "ctrl+o"]),
     (Command::Settings, &["f9"]),
     (Command::LineNumbers, &["f6"]),
@@ -58,6 +60,7 @@ const DEFAULTS: &[(Command, &[&str])] = &[
     (Command::Find, &["ctrl+f"]),
     (Command::FindNext, &["f3"]),
     (Command::FindPrev, &["shift+f3"]),
+    (Command::FindInFiles, &["ctrl+l", "alt+f"]),
     (Command::Replace, &["ctrl+r"]),
     (Command::GotoLine, &["ctrl+g"]),
     (Command::Outline, &["ctrl+t"]),
@@ -114,6 +117,11 @@ impl Keymap {
             .retain(|(_, c), other| *c != chord || !overlap(scope_of(*other), scope));
         self.bindings.insert((scope, chord), command);
         Ok(())
+    }
+
+    /// Есть ли у команды смысл в этом режиме.
+    pub fn applies(&self, command: Command, mode: Mode) -> bool {
+        overlap(scope_of(command), Scope::Only(mode))
     }
 
     /// Действуют ли команды в одном режиме.

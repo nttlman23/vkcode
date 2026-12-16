@@ -33,6 +33,7 @@ unicode-segmentation = "1.13.3"
 unicode-width = "0.2.3"
 vt100 = "0.18.1"
 ureq = { version = "3.5", default-features = false, features = ["rustls", "win-system-proxy"] }
+ignore = "0.4.35"
 
 [profile.release]
 lto = "thin"

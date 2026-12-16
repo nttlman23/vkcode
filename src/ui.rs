@@ -20,6 +20,7 @@ use crate::git::Status as GitStatus;
 use crate::layout;
 use crate::mdline;
 use crate::pane::MARGIN;
+use crate::picker::Picker;
 use crate::preview::Item;
 use crate::settings::Item as Setting;
 use crate::style::{Mark, Tone};
@@ -35,6 +36,9 @@ const MATCH: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
 const CURRENT_MATCH: Style = Style::new().fg(Color::Black).bg(Color::LightGreen);
 /// Скобка у курсора и её пара.
 const BRACKET: Style = Style::new().add_modifier(Modifier::BOLD.union(Modifier::UNDERLINED));
+/// Наибольшее окно выбора: колонки и строки списка.
+const PICKER_WIDTH: usize = 110;
+const PICKER_ROWS: usize = 20;
 /// В более длинных строках редактора совпадения не подсвечиваются.
 const MATCH_MAX_LINE: usize = 64 * 1024;
 
@@ -135,6 +139,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             menu_rows = Some(draw_menu(frame, menu, middle, app.theme.base()));
         }
         Some(Dialog::Settings(p)) => draw_settings(frame, app, p.selected, middle),
+        Some(Dialog::Pick(picker)) => {
+            menu_rows = Some(draw_picker(frame, app, picker, middle));
+        }
         _ if app.help => {
             let hidden = draw_help(frame, app, middle);
             app.set_help_hidden(hidden);
@@ -967,6 +974,92 @@ fn draw_menu(frame: &mut Frame, menu: &Menu, area: Rect, base: Style) -> (TextAr
         height: rows as u16,
     };
     (inner, first)
+}
+
+/// Окно выбора. Возвращает, где на экране пункты и номер первого из них.
+fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker, area: Rect) -> (TextArea, usize) {
+    let s = app.lang.strings();
+    let rect = popup(area, PICKER_WIDTH, PICKER_ROWS + 1);
+    let room = rect.width.saturating_sub(4) as usize;
+    let title = format!(" {} ", head(&printable(&picker.title), room));
+    let (shown, all) = (picker.shown.len(), picker.items.len());
+    let mut count = format!("{shown} {} {all}", s.of);
+    if picker.cut {
+        count += &format!(", {}", s.files_cut);
+    }
+    if picker.loading {
+        count += &format!(", {}", s.searching);
+    }
+    let block = Block::bordered()
+        .title(title)
+        .title_bottom(format!(" {count} "));
+    let inner = block.inner(rect);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block.style(app.theme.base()), rect);
+    let rows = inner.height.saturating_sub(1) as usize;
+    let list = TextArea {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: rows as u16,
+    };
+    if inner.width < 4 || inner.height == 0 {
+        return (TextArea::default(), 0);
+    }
+
+    // Строка ввода; длинный текст сдвигается, чтобы был виден курсор.
+    let width = inner.width as usize;
+    let before = 2 + picker.text[..picker.cursor].width();
+    let shift = (before + 1).saturating_sub(width);
+    let input = Rect { height: 1, ..inner };
+    let line = Paragraph::new(format!("> {}", picker.text)).style(app.theme.base());
+    frame.render_widget(line.scroll((0, shift as u16)), input);
+    let x = inner.x + (before - shift).min(width - 1) as u16;
+    frame.set_cursor_position(Position::new(x, inner.y));
+
+    let first = picker
+        .selected
+        .saturating_sub(rows / 2)
+        .min(shown.saturating_sub(rows));
+    let plain = app.theme.style(Mark::TEXT);
+    let dim = app.theme.style(Mark::tone(Tone::Dim));
+    let found = app.theme.style(Mark::tone(Tone::Heading).bold());
+    let buf = frame.buffer_mut();
+    for (number, row) in picker.shown.iter().skip(first).take(rows).enumerate() {
+        let y = list.y + number as u16;
+        let item = &picker.items[row.item];
+        let chosen = |style: Style| match first + number == picker.selected {
+            true => style.patch(SELECTED),
+            false => style,
+        };
+        for x in inner.x..inner.x + inner.width {
+            buf[(x, y)].set_symbol(" ").set_style(chosen(plain));
+        }
+        let note = match item.note.width() {
+            0 => 0,
+            n => n + 1,
+        };
+        let end = inner.x as usize + width.saturating_sub(note + 1);
+        let mut x = inner.x as usize + 1;
+        for (index, c) in item.text.chars().enumerate() {
+            let mut bytes = [0; 4];
+            let c = &*c.encode_utf8(&mut bytes);
+            if x + c.width() > end {
+                break;
+            }
+            let style = match row.marked.binary_search(&index) {
+                Ok(_) => found,
+                Err(_) => plain,
+            };
+            buf.set_string(x as u16, y, c, chosen(style));
+            x += c.width();
+        }
+        if note > 0 && width > note + 2 {
+            let x = inner.x + (width - note) as u16;
+            buf.set_string(x, y, &item.note, chosen(dim));
+        }
+    }
+    (list, first)
 }
 
 /// Возвращает, сколько строк не поместилось.

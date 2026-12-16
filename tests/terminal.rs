@@ -981,6 +981,44 @@ mod unix {
     }
 
     #[test]
+    fn file_is_opened_by_name_and_project_is_searched() {
+        let home = Home::new();
+        fs::create_dir_all(home.path("дело/src")).unwrap();
+        home.write("дело/.gitignore", "*.log\n");
+        home.write("дело/a.log", "искомое\n");
+        home.write("дело/src/main.rs", "fn main() {\n    // искомое\n}\n");
+        home.write("дело/z.md", "текст\n");
+        let mut s = home.start(&[arg(&home.path("дело"))]);
+        s.wait_for("ФАЙЛЫ");
+        s.send("\x10");
+        s.wait_for("src/main.rs");
+        assert!(!s.screen().contains("a.log"));
+        s.type_text("ьфшт");
+        s.wait_for("1 из 2");
+        s.send(ENTER);
+        s.wait_for("fn main()");
+        s.send("\x0c");
+        s.wait_for("Найти в проекте");
+        s.type_text("искомое");
+        s.send(ENTER);
+        s.wait_for("main.rs:2: // искомое");
+        s.wait_for("1 из 1");
+        s.send(ENTER);
+        s.wait_for("ПРАВКА | 2:15");
+        // Закомментировать клавишей Ctrl+/, как её передаёт терминал.
+        s.send("\x1f");
+        s.wait_gone("// искомое");
+        s.send("\x1bp");
+        s.wait_for("Все команды");
+        s.type_text("выход");
+        s.send(ENTER);
+        s.wait_for("несохранённые правки");
+        s.send(DOWN);
+        s.send(ENTER);
+        assert_eq!(s.code(), 0);
+    }
+
+    #[test]
     fn file_is_reloaded_while_the_window_is_in_the_background() {
         let home = Home::new();
         let path = home.write("a.md", "первое\n");

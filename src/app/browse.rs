@@ -219,22 +219,7 @@ impl App {
             }
         }
         match command {
-            Some(
-                command @ (Command::ToggleMode
-                | Command::Save
-                | Command::SaveAs
-                | Command::Quit
-                | Command::Help
-                | Command::Settings
-                | Command::LineNumbers
-                | Command::Console
-                | Command::CloseConsole
-                | Command::Files
-                | Command::Split
-                | Command::NextTab
-                | Command::PrevTab
-                | Command::CloseTab),
-            ) => self.run(command),
+            Some(command) if works_in_files(command) => self.run(command),
             // Это про текст: сначала переходим к нему.
             Some(
                 command @ (Command::Find
@@ -535,6 +520,31 @@ impl App {
         let inside = (a.x..a.x + a.width).contains(&column) && (a.y..a.y + a.height).contains(&row);
         inside.then(|| (row - a.y) as usize)
     }
+}
+
+/// Команды, которым не нужно уходить из панели к тексту.
+pub(super) fn works_in_files(command: Command) -> bool {
+    matches!(
+        command,
+        Command::ToggleMode
+            | Command::Save
+            | Command::SaveAs
+            | Command::Quit
+            | Command::QuickOpen
+            | Command::Commands
+            | Command::FindInFiles
+            | Command::Help
+            | Command::Settings
+            | Command::LineNumbers
+            | Command::Console
+            | Command::SideConsole
+            | Command::CloseConsole
+            | Command::Files
+            | Command::Split
+            | Command::NextTab
+            | Command::PrevTab
+            | Command::CloseTab
+    )
 }
 
 fn name_of(path: &Path) -> String {

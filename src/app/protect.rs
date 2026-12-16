@@ -36,6 +36,7 @@ impl App {
         self.update_recovery(now);
         self.refresh_files(now);
         self.watch_console();
+        self.collect_picks();
     }
 
     /// Через сколько вызвать [`App::tick`], если ввода нет.

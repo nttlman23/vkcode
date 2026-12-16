@@ -5,6 +5,7 @@ mod find;
 mod lines;
 mod markup;
 mod navigate;
+mod pick;
 mod preferences;
 mod protect;
 pub mod shell;
@@ -161,6 +162,9 @@ pub struct App {
     /// В какую консоль идёт ввод.
     term_focus: Option<shell::Place>,
     waker: Option<shell::Waker>,
+    /// Обход файлов проекта для окна выбора.
+    job: Option<crate::project::Job>,
+    last_find: Option<pick::LastFind>,
     /// Вкладки не в фокусе и половины поля.
     tabs: tabs::Tabs,
     /// Пункты меню на экране и номер первого из них.
@@ -288,6 +292,8 @@ impl App {
             terms: Default::default(),
             term_focus: None,
             waker: None,
+            job: None,
+            last_find: None,
             tabs: tabs::Tabs::default(),
             menu_rows: None,
         };
@@ -410,7 +416,10 @@ impl App {
 
     /// Картинки, которые будут на экране. Под окнами они не рисуются.
     pub fn images_on_screen(&self) -> Vec<Shown> {
-        let window = matches!(self.dialog, Some(Dialog::Menu(_) | Dialog::Settings(_)));
+        let window = matches!(
+            self.dialog,
+            Some(Dialog::Menu(_) | Dialog::Settings(_) | Dialog::Pick(_))
+        );
         let covered = self.help || window || self.covered;
         if self.mode != Mode::View || covered || self.pane.graphics().is_none() {
             return Vec::new();
@@ -483,6 +492,7 @@ impl App {
         let in_files = self.files_focused();
         match &mut self.dialog {
             Some(Dialog::Field(field)) => field.insert(text),
+            Some(Dialog::Pick(picker)) => picker.insert(text),
             Some(Dialog::Menu(_) | Dialog::Replace(_) | Dialog::Settings(_)) => {}
             None if in_files => {}
             None if self.mode == Mode::Edit => {
@@ -501,6 +511,9 @@ impl App {
         }
         if let Some(Dialog::Settings(_)) = &self.dialog {
             return self.settings_key(chord);
+        }
+        if let Some(Dialog::Pick(_)) = &self.dialog {
+            return self.picker_key(chord);
         }
         if self.find_option(chord) {
             return;
@@ -722,6 +735,10 @@ impl App {
 
     /// Мышь, пока открыто меню правой кнопки. `true`: событие его.
     fn menu_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if let Some(Dialog::Pick(_)) = &self.dialog {
+            self.picker_mouse(mouse);
+            return true;
+        }
         let Some(Dialog::Menu(menu)) = &mut self.dialog else {
             return false;
         };
@@ -750,6 +767,29 @@ impl App {
             _ => {}
         }
         true
+    }
+
+    fn picker_mouse(&mut self, mouse: MouseEvent) {
+        let Some(Dialog::Pick(picker)) = &mut self.dialog else {
+            return;
+        };
+        match mouse.kind {
+            MouseEventKind::ScrollUp => picker.move_by(-WHEEL_LINES),
+            MouseEventKind::ScrollDown => picker.move_by(WHEEL_LINES),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let Some((a, first)) = self.menu_rows else {
+                    return;
+                };
+                let inside = (a.x..a.x + a.width).contains(&mouse.column)
+                    && (a.y..a.y + a.height).contains(&mouse.row);
+                let index = first + usize::from(mouse.row.saturating_sub(a.y));
+                if inside && index < picker.shown.len() {
+                    picker.selected = index;
+                    self.take_pick();
+                }
+            }
+            _ => {}
+        }
     }
 
     fn under(&self, mouse: MouseEvent) -> usize {
@@ -875,6 +915,9 @@ impl App {
                 self.help_top = 0;
             }
             Command::Quit => self.quit(),
+            Command::QuickOpen => self.ask_file(),
+            Command::Commands => self.ask_command(),
+            Command::FindInFiles => self.ask_find(Ask::FindInFiles),
             Command::Split => self.split_or_switch(),
             Command::NextTab => self.next_tab(true),
             Command::PrevTab => self.next_tab(false),
@@ -1083,6 +1126,7 @@ impl App {
         let trimmed = text.trim();
         match ask {
             Ask::Find => self.submit_find(text),
+            Ask::FindInFiles => self.find_in_project(text),
             Ask::ReplaceFind => self.submit_replace_find(text),
             Ask::ReplaceWith => self.submit_replace_with(text),
             Ask::NewName(dir) => self.create_entry(&dir, &text),
@@ -1876,6 +1920,111 @@ mod tests {
         let mut app = open(Some(dir.path().join("a.py")), None);
         press(&mut app, "tab");
         assert_eq!(app.buffer.line(0), "\tif a:");
+    }
+
+    /// Ждёт, пока обход файлов закончится.
+    fn wait_picker(app: &mut App) -> Vec<String> {
+        for _ in 0..500 {
+            app.tick(Instant::now());
+            match &app.dialog {
+                Some(Dialog::Pick(p)) if !p.loading => {
+                    let text = |s: &crate::picker::Shown| p.items[s.item].text.replace('\\', "/");
+                    return p.shown.iter().map(text).collect();
+                }
+                Some(Dialog::Pick(_)) => std::thread::sleep(Duration::from_millis(10)),
+                other => panic!("expected a list, got {other:?}"),
+            }
+        }
+        panic!("the list is not ready");
+    }
+
+    fn project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(
+            dir.path().join("src/main.rs"),
+            "fn main() {\n    run();\n}\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("src/run.rs"), "// про run\nfn run() {}\n").unwrap();
+        fs::write(dir.path().join("readme.md"), "# Run\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn file_is_opened_by_a_part_of_its_name() {
+        let dir = project();
+        let mut app = open(None, None);
+        app.browse(dir.path());
+        press(&mut app, "ctrl+p");
+        assert_eq!(wait_picker(&mut app).len(), 3);
+        type_in(&mut app, "main:2");
+        assert_eq!(wait_picker(&mut app), ["src/main.rs"]);
+        press(&mut app, "enter");
+        assert!(app.dialog.is_none() && !app.files_focused());
+        assert!(app.path.as_ref().unwrap().ends_with("main.rs"));
+        assert_eq!(app.cursor_line_column().0, 2);
+        // Уже открытый файл не открывается второй раз.
+        press(&mut app, "ctrl+p");
+        wait_picker(&mut app);
+        type_in(&mut app, "main\n");
+        assert!(!app.tab_bar_shown());
+        press(&mut app, "ctrl+p esc");
+        assert!(app.dialog.is_none() && app.job.is_none());
+    }
+
+    #[test]
+    fn project_is_searched_with_unsaved_text() {
+        let dir = project();
+        let mut app = open(Some(dir.path().join("readme.md")), None);
+        app.browse(dir.path());
+        app.leave_files();
+        type_in(&mut app, "run ");
+        press(&mut app, "ctrl+l");
+        press(&mut app, "ctrl+a");
+        if let Some(Dialog::Field(field)) = &mut app.dialog {
+            field.text = "run".into();
+        }
+        press(&mut app, "enter");
+        assert_eq!(
+            wait_picker(&mut app),
+            [
+                "readme.md:1: run # Run",
+                "src/main.rs:2: run();",
+                "src/run.rs:1: // про run",
+                "src/run.rs:2: fn run() {}",
+            ]
+        );
+        // Отбор среди найденного, переход с выделением совпадения.
+        type_in(&mut app, "fn");
+        press(&mut app, "enter");
+        assert!(app.path.as_ref().unwrap().ends_with("run.rs"));
+        assert_eq!(app.cursor_line_column(), (2, 7));
+        assert_eq!(app.buffer.selected_text().as_deref(), Some("run"));
+        assert!(app.search.is_some());
+        // Тот же поиск ещё раз продолжает с прежнего места.
+        press(&mut app, "ctrl+l enter");
+        wait_picker(&mut app);
+        let Some(Dialog::Pick(p)) = &app.dialog else {
+            panic!("no list");
+        };
+        assert_eq!(p.selected, 3);
+    }
+
+    #[test]
+    fn command_is_found_by_name() {
+        let mut app = with_text("a\nb\n");
+        press(&mut app, "alt+p");
+        type_in(&mut app, "duplicate\n");
+        assert_eq!(app.buffer.text(), "a\na\nb\n");
+        // `>` в открытии файла ведёт туда же; команд просмотра в правке нет.
+        press(&mut app, "ctrl+p");
+        type_in(&mut app, ">");
+        let Some(Dialog::Pick(p)) = &app.dialog else {
+            panic!("no list");
+        };
+        let has = |name: &str| p.items.iter().any(|i| i.text == name);
+        assert!(has("Undo") && !has("Toggle task") && !has("All commands"));
     }
 
     #[test]
