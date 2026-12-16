@@ -57,6 +57,9 @@ const DEFAULTS: &[(Command, &[&str])] = &[
     (Command::LineDown, &["alt+down"]),
     (Command::DuplicateLine, &["ctrl+d"]),
     (Command::GotoBracket, &["ctrl+]", "ctrl+5"]),
+    (Command::NextChange, &["alt+n"]),
+    (Command::PrevChange, &["alt+b"]),
+    (Command::RevertChange, &["alt+z"]),
     (Command::Find, &["ctrl+f"]),
     (Command::FindNext, &["f3"]),
     (Command::FindPrev, &["shift+f3"]),
@@ -85,8 +88,9 @@ fn scope_of(command: Command) -> Scope {
     use Command::*;
     match command {
         NextItem | PrevItem | OpenItem | ToggleCheckbox | Back => Scope::Only(Mode::View),
-        ToggleComment | LineUp | LineDown | DuplicateLine | GotoBracket | Undo | Redo | Cut
-        | Paste | Replace | Bold | Italic | Link => Scope::Only(Mode::Edit),
+        ToggleComment | LineUp | LineDown | DuplicateLine | GotoBracket | NextChange
+        | PrevChange | RevertChange | Undo | Redo | Cut | Paste | Replace | Bold | Italic
+        | Link => Scope::Only(Mode::Edit),
         _ => Scope::Any,
     }
 }

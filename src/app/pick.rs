@@ -22,6 +22,15 @@ fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
 }
 
+/// Путь для списка; в Windows тоже через `/`, чтобы его так же набирать.
+fn shown_path(path: &Path) -> String {
+    let text = crate::ui::printable(&path.to_string_lossy());
+    match cfg!(windows) {
+        true => text.replace('\\', "/"),
+        false => text,
+    }
+}
+
 impl App {
     /// Каталог проекта: корень панели, а без неё репозиторий открытого файла.
     fn project_root(&self) -> PathBuf {
@@ -108,12 +117,12 @@ impl App {
         for part in news {
             match part {
                 News::Files(files) => items.extend(files.into_iter().map(|path| {
-                    let name = crate::ui::printable(&path.to_string_lossy());
+                    let name = shown_path(&path);
                     Item::new(name, String::new(), Pick::File(path))
                 })),
                 News::Hits(hits) => items.extend(hits.into_iter().map(|hit| {
                     let path = hit.path.strip_prefix(&picker.root);
-                    let name = path.unwrap_or(&hit.path).to_string_lossy();
+                    let name = shown_path(path.unwrap_or(&hit.path));
                     let text = format!("{name}:{}: {}", hit.line + 1, hit.text);
                     let text = crate::ui::printable(&text);
                     Item::new(text, String::new(), Pick::Line(hit.path, hit.line))

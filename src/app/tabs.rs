@@ -63,6 +63,7 @@ pub(super) struct FilePart {
     format: Format,
     saved_format: Format,
     indent_rules: crate::indent::Rules,
+    changes: crate::changes::Changes,
     forced: Option<Enc>,
     lossy: bool,
     disk: Option<Disk>,
@@ -88,6 +89,7 @@ impl FilePart {
             format: Format::UTF8,
             saved_format: Format::UTF8,
             indent_rules: crate::indent::Rules::default(),
+            changes: crate::changes::Changes::default(),
             forced: None,
             lossy: false,
             disk: None,
@@ -270,7 +272,7 @@ impl App {
     fn swap_file(&mut self, f: &mut FilePart) {
         exchange!(self, f;
             file_id, path, buffer, states, colors, colors_unfinished, format,
-            saved_format, indent_rules, forced, lossy, disk, disk_differs, next_check, recovery,
+            saved_format, indent_rules, changes, forced, lossy, disk, disk_differs, next_check, recovery,
             recovery_failed, orphan, ask_later, autosave_state,
         );
     }
@@ -388,6 +390,7 @@ impl App {
             .unwrap_or_else(|| FilePart::blank(self.state_dir.as_deref()));
         self.swap_doc(Some(&mut file), &mut tab.view);
         self.catch_up();
+        self.changes.hurry();
         if self.ask_later {
             self.ask_recovery();
         }

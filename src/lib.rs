@@ -6,6 +6,7 @@
 pub mod app;
 pub mod brackets;
 pub mod buffer;
+pub mod changes;
 pub mod cli;
 pub mod clipboard;
 pub mod code;

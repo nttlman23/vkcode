@@ -5,6 +5,7 @@
 //! или каталог не в репозитории: состояния нет, панель как раньше.
 
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -142,7 +143,7 @@ impl Snapshot {
 }
 
 /// Запускает `git` в каталоге `dir`. `None`: git нет или он не справился.
-fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+fn git<A: AsRef<OsStr>>(dir: &Path, args: &[A]) -> Option<Vec<u8>> {
     let output = Command::new("git")
         // Монитор файловой системы из конфига репозитория запустил бы чужую
         // программу; блокировки индекса помешали бы git самого пользователя.
@@ -173,6 +174,50 @@ pub fn read(dir: &Path) -> Option<Snapshot> {
         ],
     )?;
     Some(Snapshot::parse(prefix, &status))
+}
+
+/// Файл в последнем коммите.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Committed {
+    /// Тот же, что уже известен.
+    Same,
+    /// Номер содержимого и оно само.
+    New(Vec<u8>, Vec<u8>),
+    /// Его там нет, или это не репозиторий, или нет git.
+    Absent,
+}
+
+/// Вместо содержимого в коммите лежит указатель Git LFS.
+const LFS: &[u8] = b"version https://git-lfs";
+
+/// Содержимое файла в последнем коммите. `known`: номер уже известного.
+pub fn committed(path: &Path, known: Option<&[u8]>) -> Committed {
+    let read = || {
+        // У ссылки в коммите только путь, нужен сам файл.
+        // В Windows `canonicalize` дал бы путь вида `\\?\C:\`, git его не понимает.
+        let path = match cfg!(windows) {
+            true => std::path::absolute(path).ok()?,
+            false => path.canonicalize().ok()?,
+        };
+        let (dir, name) = (path.parent()?, path.file_name()?);
+        let mut spec = OsString::from("HEAD:./");
+        spec.push(name);
+        let args = [
+            "rev-parse".into(),
+            "--verify".into(),
+            "--quiet".into(),
+            spec,
+        ];
+        let id = git(dir, &args)?.trim_ascii_end().to_owned();
+        if known == Some(&*id) {
+            return Some(Committed::Same);
+        }
+        let name = String::from_utf8(id.clone()).ok()?;
+        let bytes = git(dir, &["cat-file", "blob", &name])?;
+        let usable = bytes.len() <= crate::file::LARGE && !bytes.starts_with(LFS);
+        usable.then_some(Committed::New(id, bytes))
+    };
+    read().unwrap_or(Committed::Absent)
 }
 
 /// Чтение в отдельном потоке: одно за раз, результат забирается без

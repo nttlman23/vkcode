@@ -102,6 +102,8 @@ pub struct App {
     saved_format: Format,
     /// Отступ из `.editorconfig`.
     indent_rules: crate::indent::Rules,
+    /// Отличия от последнего коммита git.
+    pub changes: crate::changes::Changes,
     /// Кодировка, заданная пользователем: с ней файл и перечитывается.
     forced: Option<Enc>,
     /// Файл прочитан с потерями, запись в него требует подтверждения.
@@ -257,6 +259,7 @@ impl App {
             format: Format::UTF8,
             saved_format: Format::UTF8,
             indent_rules: crate::indent::Rules::default(),
+            changes: crate::changes::Changes::default(),
             forced: options.encoding,
             lossy: false,
             disk: None,
@@ -380,6 +383,7 @@ impl App {
     pub fn prepare(&mut self, area: TextArea) {
         self.area = area;
         let (width, height) = (area.width as usize, area.height as usize);
+        self.changes.update(&self.buffer, self.saved_format.enc);
         self.take_changes();
         self.view.resize(&self.buffer, width, height);
         if self.follow && self.mode == Mode::Edit {
@@ -983,6 +987,9 @@ impl App {
             Command::LineDown => self.move_lines(true),
             Command::DuplicateLine => self.duplicate_lines(),
             Command::GotoBracket => self.goto_bracket(),
+            Command::NextChange => self.goto_change(true),
+            Command::PrevChange => self.goto_change(false),
+            Command::RevertChange => self.revert_change(),
             Command::GotoLine => {
                 let field = Field::new(Ask::GotoLine, s.ask_line, String::new());
                 self.dialog = Some(Dialog::Field(field));
@@ -2037,6 +2044,73 @@ mod tests {
         };
         let has = |name: &str| p.items.iter().any(|i| i.text == name);
         assert!(has("Undo") && !has("Toggle task") && !has("All commands"));
+    }
+
+    #[test]
+    fn differences_from_the_last_commit_are_found_and_reverted() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        let path = dir.path().join("a b.md");
+        fs::write(&path, "1\n2\n3\n4\n5\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "1"]);
+        let wait = |app: &mut App, ready: &dyn Fn(&App) -> bool| {
+            for _ in 0..500 {
+                app.changes.hurry();
+                app.tick(Instant::now());
+                draw(app);
+                if ready(app) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("git has not answered");
+        };
+        let mut app = open(Some(path.clone()), None);
+        wait(&mut app, &|a| a.changes.is_known());
+        press(&mut app, "alt+n");
+        assert!(app.message.as_deref().unwrap().contains("No differences"));
+        press(&mut app, "down delete");
+        type_in(&mut app, "два");
+        press(&mut app, "down down down ctrl+x");
+        assert_eq!(app.buffer.text(), "1\nдва\n3\n4\n");
+        press(&mut app, "ctrl+home alt+n");
+        assert_eq!(app.cursor_line_column().0, 2);
+        assert_eq!(app.message.as_deref(), Some("Change 1 of 2"));
+        press(&mut app, "alt+n");
+        assert_eq!(app.cursor_line_column().0, 4);
+        press(&mut app, "alt+z");
+        assert_eq!(app.buffer.text(), "1\nдва\n3\n4\n5\n");
+        press(&mut app, "alt+b alt+z");
+        assert_eq!(app.buffer.text(), "1\n2\n3\n4\n5\n");
+        assert!(app.changes.hunks().is_empty());
+        press(&mut app, "ctrl+z");
+        assert_eq!(app.buffer.text(), "1\nдва\n3\n4\n5\n");
+        press(&mut app, "ctrl+home alt+z");
+        assert!(app.message.as_deref().unwrap().contains("No change on"));
+        // Новый коммит: отличий снова нет.
+        press(&mut app, "ctrl+s");
+        assert_eq!(app.changes.hunks().len(), 1);
+        git(&["commit", "-qam", "2"]);
+        wait(&mut app, &|a| a.changes.hunks().is_empty());
+        // Неотслеживаемый файл.
+        let new = dir.path().join("new.md");
+        fs::write(&new, "a\n").unwrap();
+        let mut app = open(Some(new), None);
+        app.tick(Instant::now());
+        press(&mut app, "alt+n");
+        assert!(app.message.as_deref().unwrap().contains("not in the last"));
     }
 
     /// Программа, запущенная в каталоге, со своим местом для состояния.

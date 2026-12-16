@@ -37,6 +37,7 @@ impl App {
         self.refresh_files(now);
         self.watch_console();
         self.collect_picks();
+        self.watch_changes(now);
     }
 
     /// Через сколько вызвать [`App::tick`], если ввода нет.
@@ -297,6 +298,7 @@ impl App {
         self.dragging = false;
         if focus && !self.in_focus {
             let now = Instant::now();
+            self.changes.hurry();
             self.next_check = now;
             self.check_disk(now);
             // Отложенный вопрос о своих правках: уже в фокусе.

@@ -981,6 +981,48 @@ mod unix {
     }
 
     #[test]
+    fn changed_lines_and_tabs_survive_in_a_repository() {
+        let home = Home::new();
+        fs::create_dir(home.path("дело")).unwrap();
+        home.write("дело/a.rs", "fn a() {\n    b();\n}\n\nfn c() {}\n");
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(home.path("дело"))
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output();
+            done.is_ok_and(|o| o.status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        assert!(git(&["add", "."]) && git(&["commit", "-qm", "1"]));
+        home.write("дело/a.rs", "fn a() {\n    b2();\n}\nnew\n\nfn c() {}\n");
+        let mut s = home.start(&[arg(&home.path("дело"))]);
+        s.wait_for("ФАЙЛЫ");
+        s.send("\x10");
+        s.type_text("a.rs");
+        s.wait_for("1 из 1");
+        s.send(ENTER);
+        s.wait_for("2▎    b2();");
+        s.wait_for("4▎new");
+        s.send("\x1bn");
+        s.wait_for("Изменение 1 из 2");
+        s.send("\x1bz");
+        s.wait_for("2     b();");
+        s.send(CTRL_Z);
+        s.wait_for("2▎    b2();");
+        s.send("\x1d");
+        s.quit();
+        // Следующий запуск в том же каталоге: вкладка и место на месте.
+        let mut s = home.start(&[arg(&home.path("дело"))]);
+        s.wait_for("4▎new");
+        s.wait_for("ПРАВКА | 1:8");
+        s.quit();
+    }
+
+    #[test]
     fn file_is_opened_by_name_and_project_is_searched() {
         let home = Home::new();
         fs::create_dir_all(home.path("дело/src")).unwrap();

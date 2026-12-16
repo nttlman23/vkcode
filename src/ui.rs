@@ -13,6 +13,7 @@ use crate::app::browse::PanelPlace;
 use crate::app::shell::{Place, Split};
 use crate::app::{App, TextArea};
 use crate::buffer::Eol;
+use crate::changes::Sign;
 use crate::command::{Command, Mode};
 use crate::dialog::{Dialog, Field, Menu};
 use crate::files::Kind;
@@ -185,10 +186,10 @@ fn draw_tab_bar(frame: &mut Frame, app: &App, group: usize, bar: Rect) {
 fn draw_document(frame: &mut Frame, app: &mut App, body: Rect, live: bool, paint: bool) {
     app.set_origin(body.x);
     let digits = app.buffer.line_count().to_string().len() as u16;
-    let mut gutter = if app.view.settings.line_numbers {
-        digits + 1
-    } else {
-        0
+    // Метки изменений стоят в пустой колонке за номером.
+    let mut gutter = match app.view.settings.line_numbers {
+        true => digits + 1,
+        false => u16::from(app.changes.is_known()),
     };
     if body.width < gutter + MIN_TEXT_WIDTH {
         gutter = 0;
@@ -430,7 +431,7 @@ fn draw_text(frame: &mut Frame, app: &mut App, area: TextArea, gutter: u16, live
                 break;
             }
             let buf = frame.buffer_mut();
-            if index == 0 && gutter > 0 {
+            if index == 0 && gutter > 1 {
                 let number = format!("{:>1$}", line + 1, gutter as usize - 1);
                 buf.set_string(
                     area.x - gutter,
@@ -438,6 +439,19 @@ fn draw_text(frame: &mut Frame, app: &mut App, area: TextArea, gutter: u16, live
                     number,
                     theme.style(Mark::tone(Tone::Dim)),
                 );
+            }
+            if gutter > 0
+                && let Some(sign) = app.changes.sign(line)
+            {
+                let (symbol, tone) = match sign {
+                    Sign::Added => ("▎", Tone::String),
+                    Sign::Modified => ("▎", Tone::Number),
+                    Sign::Removed => ("▁", Tone::Keyword),
+                };
+                let last = index + 1 == laid.rows.len();
+                if sign != Sign::Removed || last {
+                    buf.set_string(area.x - 1, y, symbol, theme.style(Mark::tone(tone)));
+                }
             }
             let mut end_column = 0;
             let mut cursor_x = None;
