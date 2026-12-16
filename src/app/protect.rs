@@ -422,6 +422,7 @@ impl App {
         if renamed {
             // Пути картинок считаются от нового места.
             self.pane.reset(Some(path.to_owned()));
+            self.read_indent_rules();
         }
         self.disk = Disk::after_write(path, bytes);
         self.disk_differs = false;

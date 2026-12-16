@@ -4,11 +4,13 @@
 //! работа с терминалом собрана в `term`, отрисовка в `ui`.
 
 pub mod app;
+pub mod brackets;
 pub mod buffer;
 pub mod cli;
 pub mod clipboard;
 pub mod code;
 pub mod command;
+pub mod comment;
 pub mod config;
 pub mod console;
 pub mod diag;
@@ -20,6 +22,7 @@ pub mod files;
 pub mod git;
 pub mod graphics;
 pub mod i18n;
+pub mod indent;
 pub mod input;
 pub mod key;
 pub mod keymap;

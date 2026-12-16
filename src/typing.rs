@@ -132,11 +132,11 @@ pub fn list_step(line: &str) -> Option<usize> {
 }
 
 /// Строка со сдвигом вправо.
-pub fn indent(line: &str, step: usize) -> String {
+pub fn indent(line: &str, unit: &str) -> String {
     if line.is_empty() {
         return String::new();
     }
-    format!("{}{line}", " ".repeat(step))
+    format!("{unit}{line}")
 }
 
 /// Строка со сдвигом влево.
@@ -215,8 +215,8 @@ mod tests {
         assert_eq!(list_step("  10. [ ] a"), Some(4));
         assert_eq!(list_step("текст"), None);
         assert_eq!(list_step("> - a"), None);
-        assert_eq!(indent("a", 2), "  a");
-        assert_eq!(indent("", 2), "");
+        assert_eq!(indent("a", "  "), "  a");
+        assert_eq!(indent("", "  "), "");
         assert_eq!(outdent("   a", 2), " a");
         assert_eq!(outdent(" a", 4), "a");
         assert_eq!(outdent("\ta", 4), "a");

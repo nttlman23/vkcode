@@ -2,6 +2,7 @@
 
 pub mod browse;
 mod find;
+mod lines;
 mod markup;
 mod navigate;
 mod preferences;
@@ -89,11 +90,16 @@ pub struct App {
     pub message: Option<String>,
     pub dialog: Option<Dialog>,
     pub help: bool,
+    /// Первая показанная строка справки и сколько их не поместилось.
+    pub help_top: usize,
+    help_hidden: usize,
     pub should_quit: bool,
     /// Кодировка для следующей записи.
     pub format: Format,
     /// Кодировка файла на диске.
     saved_format: Format,
+    /// Отступ из `.editorconfig`.
+    indent_rules: crate::indent::Rules,
     /// Кодировка, заданная пользователем: с ней файл и перечитывается.
     forced: Option<Enc>,
     /// Файл прочитан с потерями, запись в него требует подтверждения.
@@ -236,9 +242,12 @@ impl App {
             message: None,
             dialog: None,
             help: false,
+            help_top: 0,
+            help_hidden: 0,
             should_quit: false,
             format: Format::UTF8,
             saved_format: Format::UTF8,
+            indent_rules: crate::indent::Rules::default(),
             forced: options.encoding,
             lossy: false,
             disk: None,
@@ -320,6 +329,7 @@ impl App {
         self.lossy = loaded.lossy;
         self.disk = loaded.disk;
         self.disk_differs = false;
+        self.read_indent_rules();
         if loaded.lossy {
             self.message = Some(s.lossy_warning.into());
         } else if loaded.large {
@@ -503,6 +513,9 @@ impl App {
         if let Some(place) = self.console_focus() {
             return self.console_key(place, chord, command);
         }
+        if self.help && self.help_key(chord) {
+            return;
+        }
         if self.help && command != Some(Command::Quit) {
             self.help = false;
             return;
@@ -515,6 +528,30 @@ impl App {
             (None, Mode::Edit) => self.edit_key(chord),
             (None, Mode::View) => self.view_key(chord),
         }
+    }
+
+    /// Прокрутка справки, которая не поместилась. `true`: клавиша для неё.
+    fn help_key(&mut self, chord: Chord) -> bool {
+        let delta = match chord.key {
+            Key::Up => -1,
+            Key::Down => 1,
+            Key::PageUp => -self.page(),
+            Key::PageDown => self.page(),
+            _ => return false,
+        };
+        self.scroll_help(delta)
+    }
+
+    fn scroll_help(&mut self, delta: isize) -> bool {
+        let top = self.help_top.saturating_add_signed(delta);
+        self.help_top = top.min(self.help_hidden);
+        self.help_hidden > 0
+    }
+
+    /// Вызывается при отрисовке: сколько строк справки не поместилось.
+    pub fn set_help_hidden(&mut self, hidden: usize) {
+        self.help_hidden = hidden;
+        self.help_top = self.help_top.min(hidden);
     }
 
     fn view_key(&mut self, chord: Chord) {
@@ -734,6 +771,10 @@ impl App {
     }
 
     fn wheel(&mut self, mouse: MouseEvent, delta: isize) {
+        if self.help && self.dialog.is_none() {
+            self.scroll_help(delta);
+            return;
+        }
         if self.dialog.is_some() || self.help || self.files_wheel(mouse.column, mouse.row, delta) {
             return;
         }
@@ -829,7 +870,10 @@ impl App {
         let s = self.lang.strings();
         match command {
             Command::ToggleMode => self.toggle_mode(),
-            Command::Help => self.help = true,
+            Command::Help => {
+                self.help = true;
+                self.help_top = 0;
+            }
             Command::Quit => self.quit(),
             Command::Split => self.split_or_switch(),
             Command::NextTab => self.next_tab(true),
@@ -879,6 +923,11 @@ impl App {
                 _ => self.message = Some(s.clipboard_empty.into()),
             },
             Command::SelectAll if self.mode == Mode::Edit => self.buffer.select_all(),
+            Command::ToggleComment => self.toggle_comment(),
+            Command::LineUp => self.move_lines(false),
+            Command::LineDown => self.move_lines(true),
+            Command::DuplicateLine => self.duplicate_lines(),
+            Command::GotoBracket => self.goto_bracket(),
             Command::GotoLine => {
                 let field = Field::new(Ask::GotoLine, s.ask_line, String::new());
                 self.dialog = Some(Dialog::Field(field));
@@ -1741,6 +1790,112 @@ mod tests {
         assert_eq!(app.buffer.text(), "  - a\n  - b\n   1. c\n");
         press(&mut app, "ctrl+z");
         assert_eq!(app.buffer.text(), "- a\n- b\n1. c\n");
+    }
+
+    #[test]
+    fn lines_are_moved_and_duplicated() {
+        for eol in ["\n", "\r\n"] {
+            let text = |t: &str| t.replace('\n', eol);
+            let mut app = with_text(&text("a\nб1\nв\nг"));
+            press(&mut app, "down right alt+down");
+            assert_eq!(app.buffer.text(), text("a\nв\nб1\nг"));
+            assert_eq!(app.cursor_line_column(), (3, 2));
+            press(&mut app, "alt+down alt+down");
+            assert_eq!(app.buffer.text(), text("a\nв\nг\nб1"));
+            assert_eq!(app.cursor_line_column(), (4, 2));
+            press(&mut app, "alt+up alt+up alt+up alt+up");
+            assert_eq!(app.buffer.text(), text("б1\na\nв\nг"));
+            assert_eq!(app.cursor_line_column(), (1, 2));
+            press(&mut app, "ctrl+z");
+            assert_eq!(app.buffer.text(), text("a\nб1\nв\nг"));
+            // Выделенные строки едут вместе.
+            press(&mut app, "ctrl+home shift+down shift+right alt+down");
+            assert_eq!(app.buffer.text(), text("в\na\nб1\nг"));
+            assert_eq!(app.buffer.selected_text(), Some(text("a\nб")));
+            press(&mut app, "ctrl+d");
+            assert_eq!(app.buffer.text(), text("в\na\nб1\na\nб1\nг"));
+            assert_eq!(app.buffer.selected_text(), Some(text("a\nб")));
+            assert_eq!(app.cursor_line_column(), (5, 2));
+        }
+        // Пустая последняя строка: конец файла.
+        let mut app = with_text("a\nb\n");
+        press(&mut app, "down alt+down");
+        assert_eq!(app.buffer.text(), "a\nb\n");
+        press(&mut app, "down alt+up");
+        assert_eq!(app.buffer.text(), "a\nb\n");
+        press(&mut app, "up ctrl+d");
+        assert_eq!(app.buffer.text(), "a\nb\nb\n");
+    }
+
+    fn with_file(name: &str, text: &str) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        // Чужой `.editorconfig` выше временного каталога не мешает.
+        fs::write(dir.path().join(".editorconfig"), "root = true\n").unwrap();
+        let app = open(Some(path), None);
+        (dir, app)
+    }
+
+    #[test]
+    fn comment_is_toggled_by_the_language() {
+        let (_dir, mut app) = with_file("a.py", "def f():\n    a\n\n    b\n");
+        press(&mut app, "down shift+down shift+down shift+down ctrl+/");
+        assert_eq!(app.buffer.text(), "def f():\n    # a\n\n    # b\n");
+        press(&mut app, "ctrl+7");
+        assert_eq!(app.buffer.text(), "def f():\n    a\n\n    b\n");
+        // Русская раскладка.
+        press(&mut app, "ctrl+home alt+с");
+        assert_eq!(app.buffer.line(0), "# def f():");
+        let (_dir, mut app) = with_file("a.json", "{}\n");
+        press(&mut app, "ctrl+/");
+        assert_eq!(app.buffer.text(), "{}\n");
+        assert!(app.message.is_some());
+        let (_dir, mut app) = with_file("a.txt", "a\n");
+        press(&mut app, "ctrl+/");
+        assert_eq!(app.buffer.text(), "a\n");
+    }
+
+    #[test]
+    fn tab_follows_the_file() {
+        let (_dir, mut app) = with_file("Makefile", "all:\n\tcc\n");
+        press(&mut app, "ctrl+end tab");
+        assert_eq!(app.buffer.text(), "all:\n\tcc\n\t");
+        let (_dir, mut app) = with_file("a.yaml", "a:\n  - b: 1\n  - c: 2\n");
+        press(&mut app, "down end tab");
+        // Пункт YAML не список Markdown: Tab не сдвигает строку.
+        assert_eq!(app.buffer.line(1), "  - b: 1  ");
+        press(&mut app, "ctrl+a tab");
+        assert_eq!(app.buffer.line(2), "    - c: 2");
+        press(&mut app, "shift+tab");
+        assert_eq!(app.buffer.line(2), "  - c: 2");
+        // Правила файла важнее текста.
+        let (dir, _) = with_file("a.py", "if a:\n    b\n");
+        let rules = "root = true\n[*.py]\nindent_style = tab\n";
+        fs::write(dir.path().join(".editorconfig"), rules).unwrap();
+        let mut app = open(Some(dir.path().join("a.py")), None);
+        press(&mut app, "tab");
+        assert_eq!(app.buffer.line(0), "\tif a:");
+    }
+
+    #[test]
+    fn cursor_jumps_between_brackets() {
+        let (_dir, mut app) = with_file("a.rs", "fn f(a: &str) {\n    g(\")\", a);\n}\n");
+        assert_eq!(app.bracket_pair(), None);
+        press(&mut app, "right right right right right");
+        // Курсор за скобкой: пара у той, что перед ним.
+        assert_eq!(app.bracket_pair(), Some((4, 12)));
+        press(&mut app, "ctrl+]");
+        assert_eq!(app.buffer.cursor(), 12);
+        press(&mut app, "ctrl+5");
+        assert_eq!(app.buffer.cursor(), 4);
+        // Скобка в строке не считается, вне скобок переход к открывающей.
+        press(&mut app, "down end left left ctrl+]");
+        assert_eq!(app.cursor_line_column(), (2, 6));
+        press(&mut app, "home ctrl+]");
+        assert_eq!(app.cursor_line_column(), (1, 15));
+        press(&mut app, "ctrl+home ctrl+]");
+        assert!(app.message.is_some());
     }
 
     #[test]
@@ -3590,7 +3745,7 @@ mod tests {
             let text = |l: &crate::preview::Line| l.spans.iter().map(|s| &*s.text).collect();
             lines.map(text).collect()
         };
-        for name in ["a.txt", "Makefile", "a.toml"] {
+        for name in ["a.txt", "Vagrantfile", "a.ini"] {
             let path = dir.path().join(name);
             fs::write(&path, text).unwrap();
             let mut app = open(Some(path), None);

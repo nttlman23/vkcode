@@ -61,6 +61,7 @@ pub(super) struct FilePart {
     colors_unfinished: bool,
     format: Format,
     saved_format: Format,
+    indent_rules: crate::indent::Rules,
     forced: Option<Enc>,
     lossy: bool,
     disk: Option<Disk>,
@@ -84,6 +85,7 @@ impl FilePart {
             colors_unfinished: false,
             format: Format::UTF8,
             saved_format: Format::UTF8,
+            indent_rules: crate::indent::Rules::default(),
             forced: None,
             lossy: false,
             disk: None,
@@ -265,7 +267,7 @@ impl App {
     fn swap_file(&mut self, f: &mut FilePart) {
         exchange!(self, f;
             file_id, path, buffer, states, colors, colors_unfinished, format,
-            saved_format, forced, lossy, disk, disk_differs, next_check, recovery,
+            saved_format, indent_rules, forced, lossy, disk, disk_differs, next_check, recovery,
             recovery_failed, orphan, autosave_state,
         );
     }

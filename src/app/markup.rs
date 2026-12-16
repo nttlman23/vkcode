@@ -30,7 +30,7 @@ impl App {
     }
 
     /// Строки, которых касается выделение.
-    fn touched_lines(&self) -> std::ops::Range<usize> {
+    pub(super) fn touched_lines(&self) -> std::ops::Range<usize> {
         let cursor = self.buffer.cursor();
         let range = self.buffer.selection().unwrap_or(cursor..cursor);
         let first = self.buffer.line_of(range.start);
@@ -43,24 +43,28 @@ impl App {
     }
 
     pub(super) fn tab(&mut self, back: bool) {
-        let tab = self.view.settings.tab_width;
+        let indent = self.indent();
+        let tab = indent.width;
         let lines = self.touched_lines();
-        let in_list = typing::list_step(&self.buffer.line(lines.start)).is_some();
+        // В исходном тексте `- a` не пункт списка Markdown.
+        let code = self.language().is_some();
+        let step = |line: &str| typing::list_step(line).filter(|_| !code);
+        let in_list = step(&self.buffer.line(lines.start)).is_some();
         if !back && lines.len() == 1 && !in_list {
             let cursor = self
                 .buffer
                 .selection()
                 .map_or(self.buffer.cursor(), |r| r.start);
+            if indent.tabs {
+                return self.buffer.type_text("\t");
+            }
             let column = cursor - self.buffer.line_start(lines.start);
             return self.buffer.type_text(&" ".repeat(tab - column % tab));
         }
-        self.buffer.edit_lines(lines, |line| {
-            let step = typing::list_step(line).unwrap_or(tab);
-            if back {
-                typing::outdent(line, step)
-            } else {
-                typing::indent(line, step)
-            }
+        self.buffer.edit_lines(lines, |line| match step(line) {
+            step if back => typing::outdent(line, step.unwrap_or(tab)),
+            Some(step) => typing::indent(line, &" ".repeat(step)),
+            None => typing::indent(line, &indent.unit()),
         });
     }
 

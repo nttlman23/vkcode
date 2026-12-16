@@ -58,6 +58,7 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         "shell" | "console" | "zsh" => "sh",
         "golang" => "go",
         "jsonc" | "json5" => "json",
+        "jsx" => "javascript",
         "batch" | "batchfile" | "dos" | "bat" => "bat",
         other => other,
     };
@@ -103,6 +104,21 @@ const SOURCES: &[(&str, &str)] = &[
     ("dockerfile", "dockerfile"),
     ("jenkinsfile", "jenkinsfile"),
     ("groovy", "groovy"),
+    ("json", "json"),
+    ("jsonc", "json"),
+    ("toml", "toml"),
+    ("mk", "makefile"),
+    ("mak", "makefile"),
+    ("js", "javascript"),
+    ("mjs", "javascript"),
+    ("cjs", "javascript"),
+    ("jsx", "javascript"),
+    ("ts", "typescript"),
+    ("mts", "typescript"),
+    ("cts", "typescript"),
+    ("tsx", "tsx"),
+    ("go", "go"),
+    ("sql", "sql"),
 ];
 
 /// Файлы, язык которых задан именем. После имени может идти уточнение через
@@ -111,6 +127,8 @@ const NAMES: &[(&str, &str)] = &[
     ("dockerfile", "dockerfile"),
     ("containerfile", "dockerfile"),
     ("jenkinsfile", "jenkinsfile"),
+    ("makefile", "makefile"),
+    ("gnumakefile", "makefile"),
 ];
 
 /// С такими расширениями это уже не `Dockerfile` и не `Jenkinsfile`.
@@ -470,6 +488,11 @@ impl SourceColors {
         true
     }
 
+    /// Роль байта; у неразобранной строки неизвестна.
+    pub fn tone(&self, line: usize, byte: usize) -> Option<Tone> {
+        self.lines.get(line).map(|tones| tone_at(tones, byte))
+    }
+
     /// Роли байтов строки; неразобранная строка пустая и выводится без цвета.
     pub fn marks(&self, line: usize, len: usize) -> Vec<crate::style::Mark> {
         let Some(tones) = self.lines.get(line) else {
@@ -541,6 +564,21 @@ mod tests {
             ("deploy.jenkinsfile", "jenkinsfile"),
             ("vars/build.groovy", "groovy"),
             ("Dockerfile.py", "python"),
+            ("package.json", "json"),
+            ("tsconfig.jsonc", "json"),
+            ("Cargo.toml", "toml"),
+            ("Makefile", "makefile"),
+            ("src/makefile", "makefile"),
+            ("GNUmakefile", "makefile"),
+            ("Makefile.am", "makefile"),
+            ("rules.mk", "makefile"),
+            ("a.js", "javascript"),
+            ("a.mjs", "javascript"),
+            ("a.jsx", "javascript"),
+            ("a.ts", "typescript"),
+            ("a.tsx", "tsx"),
+            ("main.go", "go"),
+            ("dump.SQL", "sql"),
         ] {
             assert_eq!(language(Path::new(name), none), Some(want), "{name}");
             assert!(Engine::new(want).is_some(), "{want}");
@@ -548,7 +586,8 @@ mod tests {
         for name in [
             "a.md",
             "a.txt",
-            "a.json",
+            "a.json5x",
+            "makefiles.x",
             "a.rs.bak",
             "CMakeLists.txt.bak",
             "Dockerfile.bak",
@@ -587,6 +626,14 @@ mod tests {
             "yaml" => "yaml",
             "dockerfile" => "dockerfile",
             "jenkinsfile" => "jenkinsfile",
+            "json" => "json",
+            "toml" => "toml",
+            "makefile" => "makefile",
+            "javascript" => "javascript",
+            "typescript" => "typescript",
+            "tsx" => "tsx",
+            "go" => "go",
+            "sql" => "sql",
             _ => "bash",
         }));
         let lines: Vec<&str> = text.lines().collect();
@@ -645,6 +692,71 @@ mod tests {
                 (1, "AS", Keyword),
                 (2, "RUN", Keyword),
                 (2, "\"hi", String),
+            ],
+        );
+        check(
+            "json",
+            "{\n  \"a\": [1, true, \"b\"]\n}",
+            &[(1, "1", Number), (1, "true", Number), (1, "\"b", String)],
+        );
+        check(
+            "toml",
+            "# c\n[package]\nname = \"x\"\nn = 5",
+            &[(0, "# c", Comment), (2, "\"x", String), (3, "5", Number)],
+        );
+        check(
+            "makefile",
+            "# c\nall: main.o\n\tcc -o $@ $<\nifeq (a,b)",
+            &[
+                (0, "# c", Comment),
+                (1, "all", Function),
+                (3, "ifeq", Keyword),
+            ],
+        );
+        check(
+            "javascript",
+            "// c\nconst a = 'x';\nfunction f() { return 1; }",
+            &[
+                (0, "// c", Comment),
+                (1, "const", Keyword),
+                (1, "'x", String),
+                (2, "f()", Function),
+                (2, "return", Keyword),
+            ],
+        );
+        for language in ["typescript", "tsx"] {
+            check(
+                language,
+                "// c\nconst a: string = 'x';\ninterface P { n: number }",
+                &[
+                    (0, "// c", Comment),
+                    (1, "const", Keyword),
+                    (1, "'x", String),
+                    (2, "interface", Keyword),
+                    (2, "P", Type),
+                ],
+            );
+        }
+        check(
+            "go",
+            "// c\nfunc main() {\n\treturn \"x\"\n}",
+            &[
+                (0, "// c", Comment),
+                (1, "func", Keyword),
+                (1, "main", Function),
+                (2, "return", Keyword),
+                (2, "\"x", String),
+            ],
+        );
+        check(
+            "sql",
+            "-- c\nSELECT a FROM t WHERE b = 'x' AND n = 5;",
+            &[
+                (0, "-- c", Comment),
+                (1, "SELECT", Keyword),
+                (1, "FROM", Keyword),
+                (1, "'x", String),
+                (1, "5", Number),
             ],
         );
         check(

@@ -33,6 +33,8 @@ const MIN_TEXT_WIDTH: u16 = 20;
 /// Совпадения поиска.
 const MATCH: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
 const CURRENT_MATCH: Style = Style::new().fg(Color::Black).bg(Color::LightGreen);
+/// Скобка у курсора и её пара.
+const BRACKET: Style = Style::new().add_modifier(Modifier::BOLD.union(Modifier::UNDERLINED));
 /// В более длинных строках редактора совпадения не подсвечиваются.
 const MATCH_MAX_LINE: usize = 64 * 1024;
 
@@ -133,7 +135,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             menu_rows = Some(draw_menu(frame, menu, middle, app.theme.base()));
         }
         Some(Dialog::Settings(p)) => draw_settings(frame, app, p.selected, middle),
-        _ if app.help => draw_help(frame, app, middle),
+        _ if app.help => {
+            let hidden = draw_help(frame, app, middle);
+            app.set_help_hidden(hidden);
+        }
         _ => {}
     }
     app.set_menu_rows(menu_rows);
@@ -391,6 +396,10 @@ fn draw_text(frame: &mut Frame, app: &mut App, area: TextArea, gutter: u16, live
     let selection = app.buffer.selection().unwrap_or(0..0);
     let cursor = app.buffer.cursor();
 
+    // В обычном тексте скобки не структура.
+    let coded = live && app.colors.is_active();
+    let brackets = app.bracket_pair().filter(|_| coded);
+
     let mut y = area.y;
     let bottom = area.y + area.height;
     let right = area.x + area.width;
@@ -437,6 +446,9 @@ fn draw_text(frame: &mut Frame, app: &mut App, area: TextArea, gutter: u16, live
                     style = MATCH;
                 }
                 byte += g.text.len();
+                if brackets.is_some_and(|(a, b)| pos == a || pos == b) {
+                    style = style.patch(BRACKET);
+                }
                 if selection.contains(&pos) {
                     style = style.patch(SELECTED);
                 }
@@ -848,6 +860,15 @@ fn footer_text(app: &App) -> String {
     };
     // Сначала главное: на узком экране конец не виден.
     let mut text = format!(" {mode} | {place} | {} | {eol}", app.format);
+    let indent = app.indent();
+    let usual = !indent.tabs && indent.width == app.view.settings.tab_width;
+    if app.mode == Mode::Edit && !usual {
+        let size = match indent.tabs {
+            true => "Tab".to_owned(),
+            false => indent.width.to_string(),
+        };
+        text += &format!(" | {} {size}", s.indent);
+    }
     let toggled = app.lang.mode(app.mode.toggled()).to_lowercase();
     let command = |c| app.lang.command(c).to_lowercase();
     for (keys, name) in [
@@ -948,7 +969,8 @@ fn draw_menu(frame: &mut Frame, menu: &Menu, area: Rect, base: Style) -> (TextAr
     (inner, first)
 }
 
-fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
+/// Возвращает, сколько строк не поместилось.
+fn draw_help(frame: &mut Frame, app: &App, area: Rect) -> usize {
     const COLUMN: usize = 38;
     const KEYS: usize = 14;
     let rows: Vec<String> = Command::ALL
@@ -984,12 +1006,16 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     let rect = popup(area, columns * COLUMN + 2, rows.len());
-    let block = Block::bordered().title(app.lang.strings().help_title);
+    let hidden = (rows.len() + 2).saturating_sub(rect.height as usize);
+    let mut block = Block::bordered().title(app.lang.strings().help_title);
+    if hidden > 0 {
+        block = block.title_bottom(" ↑↓ ");
+    }
+    let top = app.help_top.min(hidden) as u16;
+    let text = Paragraph::new(rows).style(app.theme.base()).block(block);
     frame.render_widget(Clear, rect);
-    frame.render_widget(
-        Paragraph::new(rows).style(app.theme.base()).block(block),
-        rect,
-    );
+    frame.render_widget(text.scroll((top, 0)), rect);
+    hidden
 }
 
 /// Строка для вывода вне области текста: без управляющих символов.
@@ -1549,7 +1575,11 @@ mod tests {
     fn help_fits_a_usual_terminal() {
         let mut app = app("");
         press(&mut app, "f1");
-        let shown = screen(&mut app, 80, 24).join("\n");
+        let mut shown = screen(&mut app, 80, 24).join("\n");
+        // Не поместившееся видно после прокрутки.
+        press(&mut app, "pagedown");
+        shown += &screen(&mut app, 80, 24).join("\n");
+        assert!(app.help);
         for command in Command::ALL {
             assert!(
                 shown.contains(app.lang.command(*command)),

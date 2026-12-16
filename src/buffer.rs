@@ -474,6 +474,55 @@ impl Buffer {
         self.sealed = true;
     }
 
+    /// Правка строк, после которой курсор и выделение сдвинуты на `shift`.
+    fn replace_shifted(&mut self, range: Range<usize>, text: String, shift: isize) {
+        let moved = |pos: usize| pos.saturating_add_signed(shift);
+        let place = (self.anchor.map(moved), moved(self.cursor));
+        self.edit(range, &text, Some(place));
+    }
+
+    /// Меняет строки местами с соседней, выше или ниже. На краю текста ничего
+    /// не делает.
+    pub fn move_lines(&mut self, lines: Range<usize>, down: bool) {
+        let count = self.line_count();
+        let (first, last) = (lines.start, lines.end - 1);
+        let other = match down {
+            true => last + 1,
+            false => first.wrapping_sub(1),
+        };
+        // Пустая последняя строка: это конец файла, а не место для строки.
+        let end = |line: usize| line + 1 == count && self.line(line).is_empty();
+        if other >= count || end(other) || end(last) {
+            return;
+        }
+        let own = self.slice(self.line_start(first)..self.line_end(last));
+        let neighbour = self.line(other);
+        let (upper, lower) = if down { (last, other) } else { (other, first) };
+        let eol = self.slice(self.line_end(upper)..self.line_start(lower));
+        let step = (char_count(&neighbour) + char_count(&eol)) as isize;
+        let (range, text, shift) = match down {
+            true => (
+                self.line_start(first)..self.line_end(other),
+                format!("{neighbour}{eol}{own}"),
+                step,
+            ),
+            false => (
+                self.line_start(other)..self.line_end(last),
+                format!("{own}{eol}{neighbour}"),
+                -step,
+            ),
+        };
+        self.replace_shifted(range, text, shift);
+    }
+
+    /// Вставляет под строками их копию, курсор и выделение переходят в неё.
+    pub fn duplicate_lines(&mut self, lines: Range<usize>) {
+        let (start, end) = (self.line_start(lines.start), self.line_end(lines.end - 1));
+        let text = format!("{}{}", self.ends.eol.as_str(), self.slice(start..end));
+        let shift = char_count(&text) as isize;
+        self.replace_shifted(end..end, text, shift);
+    }
+
     /// Приводит все переводы строк к одному виду, отменяется одним шагом.
     pub fn convert_eol(&mut self, eol: Eol) {
         let old = self.text();
