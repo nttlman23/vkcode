@@ -2753,6 +2753,52 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn console_links_are_opened_with_a_click() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = |url, text| format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\\r\n");
+        let output = [
+            "\x1b[2J\x1b[H".to_owned(),
+            link("https://a.ru/x", "схема"),
+            link("file:///etc/passwd", "файл"),
+            "https://b.ru/y готово\r\n".to_owned(),
+        ];
+        fs::write(dir.path().join("out"), output.concat()).unwrap();
+        let mut app = with_console(dir.path());
+        press(&mut app, "f7");
+        app.handle(Input::Paste {
+            text: "cat out\n".into(),
+            continued: false,
+        });
+        console_shows(&mut app, "готово");
+        // Вывод стёр набранное и начинается с первой строки консоли.
+        let urls = || URLS.with_borrow(Vec::clone);
+        mouse(&mut app, DOWN, 2, 12);
+        assert!(urls().is_empty());
+        mouse(&mut app, UP, 2, 12);
+        assert_eq!(urls(), ["https://a.ru/x"]);
+        assert_eq!(app.message.as_deref(), Some("Opening: https://a.ru/x"));
+        assert!(app.console_focused());
+        // Другие схемы не открываются, мимо ссылки ничего не происходит.
+        click(&mut app, 1, 13);
+        assert_eq!(
+            app.message.as_deref(),
+            Some("This kind of link is not opened")
+        );
+        click(&mut app, 30, 12);
+        assert_eq!(urls().len(), 1);
+        // Адрес, написанный в тексте.
+        click(&mut app, 3, 14);
+        assert_eq!(urls()[1..], ["https://b.ru/y"]);
+        // Протягивание по ссылке копирует текст без меток и её не открывает.
+        mouse(&mut app, DOWN, 0, 12);
+        mouse(&mut app, DRAG, 5, 12);
+        mouse(&mut app, UP, 5, 12);
+        assert_eq!(app.clipboard.get().as_deref(), Some("схема"));
+        assert_eq!(urls().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn exit_closes_the_console() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = with_console(dir.path());

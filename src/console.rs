@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use crate::hyperlink::{self, Hyperlinks};
 use crate::key::{Chord, Key, Mods};
 
 /// Столько строк ушедшего вверх вывода можно прокрутить назад.
@@ -131,6 +132,8 @@ pub struct Console {
     writer: Writer,
     child: Box<dyn Child + Send + Sync>,
     parser: Arc<Mutex<vt100::Parser>>,
+    /// Ссылки в выводе. Блокируется после `parser`.
+    links: Arc<Mutex<Hyperlinks>>,
     /// Читающий поток ещё получает вывод.
     reading: Arc<AtomicBool>,
     rows: u16,
@@ -176,6 +179,8 @@ impl Console {
         let parser = Arc::new(Mutex::new(vt100::Parser::new(r, c, SCROLLBACK)));
         let reading = Arc::new(AtomicBool::new(true));
         let (shared, alive) = (Arc::clone(&parser), Arc::clone(&reading));
+        let links = Arc::new(Mutex::new(Hyperlinks::default()));
+        let marker = Arc::clone(&links);
         let answers = Arc::clone(&writer);
         std::thread::spawn(move || {
             let mut chunk = [0; 16 * 1024];
@@ -187,11 +192,13 @@ impl Console {
                         let mut parser = shared.lock().unwrap_or_else(PoisonError::into_inner);
                         let output = &chunk[..n];
                         crate::diag::trace_modes(output);
-                        if cfg!(windows) {
-                            parser.process(&without_alternate(output));
-                        } else {
-                            parser.process(output);
-                        }
+                        let output = match cfg!(windows) {
+                            true => without_alternate(output),
+                            false => output.into(),
+                        };
+                        let mut links = marker.lock().unwrap_or_else(PoisonError::into_inner);
+                        parser.process(&links.mark(&output));
+                        drop(links);
                         let cursor = parser.screen().cursor_position();
                         drop(parser);
                         let reply = replies.answer(&chunk[..n], cursor);
@@ -212,6 +219,7 @@ impl Console {
             writer,
             child,
             parser,
+            links,
             reading,
             rows,
             cols,
@@ -344,7 +352,15 @@ impl Console {
     pub fn picked_text(&self) -> Option<String> {
         let ((r0, c0), (r1, c1)) = self.picked()?;
         let text = self.screen().screen().contents_between(r0, c0, r1, c1);
-        Some(text).filter(|t| !t.trim().is_empty())
+        Some(hyperlink::clean(&text).into_owned()).filter(|t| !t.trim().is_empty())
+    }
+
+    /// Адрес ссылки, на которой щёлкнули: кнопку нажали и отпустили на месте.
+    pub fn clicked_link(&self) -> Option<String> {
+        let ((row, col), _) = self.pick.filter(|(from, to)| from == to)?;
+        let parser = self.screen();
+        let links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        links.at(parser.screen(), row, col)
     }
 
     pub fn kill(&mut self) {

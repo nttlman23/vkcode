@@ -99,12 +99,7 @@ impl App {
                     back: false,
                 });
             }
-            Target::Web(url) => {
-                self.message = Some(match self.opener.open(&url) {
-                    Ok(()) => format!("{}: {url}", s.opening),
-                    Err(e) => format!("{}: {e}", s.cannot_open),
-                });
-            }
+            Target::Web(url) => self.open_web(&url),
             Target::File(path, anchor) => self.go(Location {
                 path: Some(path),
                 spot: anchor.map_or(Spot::Start, Spot::Anchor),
@@ -112,6 +107,22 @@ impl App {
             }),
             Target::Unsupported => self.message = Some(s.unsupported_link.into()),
         }
+    }
+
+    /// Ссылка в консоли: только сайты и почта, без файлов и разделов документа.
+    pub(super) fn follow_console_link(&mut self, url: &str) {
+        match links::parse(url, None) {
+            Target::Web(url) => self.open_web(&url),
+            _ => self.message = Some(self.lang.strings().unsupported_link.into()),
+        }
+    }
+
+    fn open_web(&mut self, url: &str) {
+        let s = self.lang.strings();
+        self.message = Some(match self.opener.open(url) {
+            Ok(()) => format!("{}: {url}", s.opening),
+            Err(e) => format!("{}: {e}", s.cannot_open),
+        });
     }
 
     pub(super) fn go_back(&mut self) {

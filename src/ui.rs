@@ -18,6 +18,7 @@ use crate::command::{Command, Mode};
 use crate::dialog::{Dialog, Field, Menu};
 use crate::files::Kind;
 use crate::git::Status as GitStatus;
+use crate::hyperlink;
 use crate::layout;
 use crate::mdline;
 use crate::pane::MARGIN;
@@ -891,7 +892,7 @@ fn draw_console(frame: &mut Frame, app: &App, place: Place, split: Split) {
             }
             let text = match cell.contents() {
                 "" => " ".to_owned(),
-                text => printable(text),
+                text => printable(&hyperlink::clean(text)),
             };
             if console
                 .picked_columns(row)

@@ -24,6 +24,7 @@ pub mod files;
 pub mod git;
 pub mod graphics;
 pub mod guide;
+pub mod hyperlink;
 pub mod i18n;
 pub mod indent;
 pub mod input;
