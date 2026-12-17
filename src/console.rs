@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use vt100::{MouseProtocolEncoding, MouseProtocolMode};
 
 use crate::hyperlink::{self, Hyperlinks};
 use crate::key::{Chord, Key, Mods};
@@ -355,12 +356,29 @@ impl Console {
         Some(hyperlink::clean(&text).into_owned()).filter(|t| !t.trim().is_empty())
     }
 
-    /// Адрес ссылки, на которой щёлкнули: кнопку нажали и отпустили на месте.
+    /// Где щёлкнули: кнопку нажали и отпустили на месте.
+    fn clicked(&self) -> Option<(u16, u16)> {
+        self.pick.filter(|(from, to)| from == to).map(|(at, _)| at)
+    }
+
+    /// Адрес ссылки, на которой щёлкнули.
     pub fn clicked_link(&self) -> Option<String> {
-        let ((row, col), _) = self.pick.filter(|(from, to)| from == to)?;
+        let (row, col) = self.clicked()?;
         let parser = self.screen();
         let links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         links.at(parser.screen(), row, col)
+    }
+
+    /// Передаёт щелчок программе, если она принимает мышь: клиенты ИИ так
+    /// открывают файлы, упомянутые в ответе.
+    pub fn pass_click(&mut self) {
+        let Some((row, col)) = self.clicked() else {
+            return;
+        };
+        let bytes = click_bytes(self.screen().screen(), row, col);
+        if let Some(bytes) = bytes {
+            self.write(&bytes);
+        }
     }
 
     pub fn kill(&mut self) {
@@ -372,6 +390,44 @@ impl Drop for Console {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// Событие мыши в той кодировке, которую выбрала программа.
+fn mouse_event(screen: &vt100::Screen, button: u16, row: u16, col: u16, press: bool) -> Vec<u8> {
+    let (x, y) = (col + 1, row + 1);
+    let encoding = screen.mouse_protocol_encoding();
+    if encoding == MouseProtocolEncoding::Sgr {
+        let end = if press { 'M' } else { 'm' };
+        return format!("\x1b[<{button};{x};{y}{end}").into_bytes();
+    }
+    // Старая кодировка: байт на число со сдвигом 32, UTF-8 для больших; какую
+    // кнопку отпустили, в ней не сообщается.
+    let button = if press { button } else { 3 };
+    let mut out = b"\x1b[M".to_vec();
+    for n in [button, x, y] {
+        let n = u32::from(n) + 32;
+        if encoding == MouseProtocolEncoding::Utf8 {
+            let c = char::from_u32(n).unwrap_or(' ');
+            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            out.push(u8::try_from(n).unwrap_or(u8::MAX));
+        }
+    }
+    out
+}
+
+/// Щелчок левой кнопкой для программы, которая приняла мышь.
+fn click_bytes(screen: &vt100::Screen, row: u16, col: u16) -> Option<Vec<u8>> {
+    let mode = screen.mouse_protocol_mode();
+    // Прокрученный назад вывод: под мышью не то, что сейчас у программы.
+    if mode == MouseProtocolMode::None || screen.scrollback() > 0 {
+        return None;
+    }
+    let mut out = mouse_event(screen, 0, row, col, true);
+    if mode != MouseProtocolMode::Press {
+        out.extend(mouse_event(screen, 0, row, col, false));
+    }
+    Some(out)
 }
 
 /// Что передать программе в консоли на щелчок колеса. `None`: программа
@@ -389,31 +445,12 @@ fn wheel_bytes(
     lines: usize,
     conpty: bool,
 ) -> Option<Vec<u8>> {
-    use vt100::{MouseProtocolEncoding as Encoding, MouseProtocolMode as Mode};
     if conpty {
         return None;
     }
     let button: u16 = if up { 64 } else { 65 };
-    if screen.mouse_protocol_mode() != Mode::None {
-        let (x, y) = (col + 1, row + 1);
-        return Some(match screen.mouse_protocol_encoding() {
-            Encoding::Sgr => format!("\x1b[<{button};{x};{y}M").into_bytes(),
-            // Старая кодировка: байт на число со сдвигом 32, UTF-8 для больших.
-            encoding => {
-                let mut out = b"\x1b[M".to_vec();
-                for n in [button, x, y] {
-                    let n = u32::from(n) + 32;
-                    match encoding {
-                        Encoding::Utf8 => {
-                            let c = char::from_u32(n).unwrap_or(' ');
-                            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
-                        }
-                        _ => out.push(u8::try_from(n).unwrap_or(u8::MAX)),
-                    }
-                }
-                out
-            }
-        });
+    if screen.mouse_protocol_mode() != MouseProtocolMode::None {
+        return Some(mouse_event(screen, button, row, col, true));
     }
     if screen.alternate_screen() {
         let arrow: &[u8] = match (screen.application_cursor(), up) {
@@ -608,6 +645,28 @@ mod tests {
             wheel("\x1b[?1000h\x1b[?1005h", false).unwrap(),
             b"\x1b[Ma*%"
         );
+    }
+
+    #[test]
+    fn clicks_go_to_programs_that_want_them() {
+        let click = |setup: &str| {
+            let (rows, cols) = super::size(24, 80);
+            let mut parser = vt100::Parser::new(rows, cols, 100);
+            parser.process(setup.as_bytes());
+            super::click_bytes(parser.screen(), 4, 9)
+        };
+        assert_eq!(click(""), None);
+        assert_eq!(click("\x1b[?1049h"), None);
+        assert_eq!(
+            click("\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h").unwrap(),
+            b"\x1b[<0;10;5M\x1b[<0;10;5m"
+        );
+        assert_eq!(
+            click("\x1b[?1000h").unwrap(),
+            b"\x1b[M\x20\x2a\x25\x1b[M\x23\x2a\x25"
+        );
+        // X10: только нажатие.
+        assert_eq!(click("\x1b[?9h\x1b[?1006h").unwrap(), b"\x1b[<0;10;5M");
     }
 
     use super::*;

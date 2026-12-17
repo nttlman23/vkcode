@@ -329,6 +329,8 @@ impl App {
                     self.copy_text(&text);
                 } else if let Some(url) = self.console(place).and_then(Console::clicked_link) {
                     self.follow_console_link(&url);
+                } else if let Some(console) = &mut self.term_mut(place).console {
+                    console.pass_click();
                 }
                 true
             }
