@@ -26,15 +26,16 @@ jobs:
             bin: vkcode
             platform: macos-x86_64
             update: bin
-          # Apple Silicon собирается на Intel: машин с Apple Silicon у GitHub
-          # часто не хватает, и релиз отменялся. Запустить эту программу здесь
-          # нельзя, тесты на Apple Silicon идут в CI.
-          - os: macos-15-intel
-            target: aarch64-apple-darwin
-            bin: vkcode
-            platform: macos-arm64
-            update: bin
-            cross: true
+          # Apple Silicon временно не выпускается (по решению заказчика с 0.3.2):
+          # машин с Apple Silicon у GitHub не хватало, и релизы 0.3.0 и 0.3.1
+          # отменялись. Чтобы вернуть, раскомментировать: сборка идёт на Intel,
+          # программу там запустить нельзя, тесты на Apple Silicon идут в CI.
+          # - os: macos-15-intel
+          #   target: aarch64-apple-darwin
+          #   bin: vkcode
+          #   platform: macos-arm64
+          #   update: bin
+          #   cross: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
