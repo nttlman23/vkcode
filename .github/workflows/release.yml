@@ -26,12 +26,15 @@ jobs:
             bin: vkcode
             platform: macos-x86_64
             update: bin
-          # Apple Silicon.
-          - os: macos-latest
+          # Apple Silicon собирается на Intel: машин с Apple Silicon у GitHub
+          # часто не хватает, и релиз отменялся. Запустить эту программу здесь
+          # нельзя, тесты на Apple Silicon идут в CI.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             bin: vkcode
             platform: macos-arm64
             update: bin
+            cross: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -49,10 +52,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: cargo test
+        if: ${{ !matrix.cross }}
         run: |
           set -o pipefail
           cargo test --locked --no-fail-fast --target ${{ matrix.target }} 2>&1 | tee test.log
       # Упавшие тесты видны в сводке без входа в журнал.
+      - name: Tests are built
+        if: ${{ matrix.cross }}
+        run: cargo test --locked --no-run --target ${{ matrix.target }}
       - name: Report failed tests
         if: failure()
         run: if [ -f test.log ]; then python3 .github/scripts/report_failures.py test.log || python .github/scripts/report_failures.py test.log; fi
@@ -64,7 +71,11 @@ jobs:
           cp README.md LICENSE config.example.toml "$NAME/"
           py=python3; if [ "$RUNNER_OS" = Windows ]; then py=python; fi
           "$py" .github/scripts/third_party.py "${{ matrix.target }}" "$NAME/THIRD-PARTY.txt"
-          "./$NAME/${{ matrix.bin }}" --version
+          if [ "${{ matrix.cross }}" = true ]; then
+            file "$NAME/${{ matrix.bin }}" | tee /dev/stderr | grep -q arm64
+          else
+            "./$NAME/${{ matrix.bin }}" --version
+          fi
           # Этот файл загружает программа, когда обновляется.
           cp "$NAME/${{ matrix.bin }}" "$NAME.${{ matrix.update }}"
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$NAME.zip" "$NAME"; else tar czf "$NAME.tar.gz" "$NAME"; fi
