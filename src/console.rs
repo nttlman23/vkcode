@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -78,8 +79,39 @@ fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
     )
 }
 
-/// Куда пишется ввод оболочки. Ответы на запросы пишет и читающий поток.
-type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+/// Очередь ввода оболочки. Ответы на запросы кладёт в неё и читающий поток.
+type Queue = Sender<Vec<u8>>;
+
+/// Пишет ввод оболочке в отдельном потоке: пока программа в консоли ввод не
+/// читает, запись большой вставки не возвращается, а редактор должен работать.
+/// Поток завершается, когда не остаётся отправителей или консоль закрыта.
+fn start_writer(mut writer: Box<dyn Write + Send>) -> io::Result<Queue> {
+    let (send, receive) = mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("console-input".into())
+        .spawn(move || {
+            for bytes in receive {
+                if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(send)
+}
+
+/// Отмечает конец чтения, даже если разбор вывода завершился паникой: иначе
+/// застывшая консоль выглядела бы работающей.
+struct Reading<F: Fn()> {
+    alive: Arc<AtomicBool>,
+    wake: F,
+}
+
+impl<F: Fn()> Drop for Reading<F> {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+        (self.wake)();
+    }
+}
 
 /// Запросы, на которые программа в консоли ждёт ответа терминала. ConPTY в Windows
 /// при запуске спрашивает положение курсора и до ответа ничего не выводит.
@@ -130,7 +162,7 @@ impl Replies {
 
 pub struct Console {
     master: Box<dyn MasterPty + Send>,
-    writer: Writer,
+    input: Queue,
     child: Box<dyn Child + Send + Sync>,
     parser: Arc<Mutex<vt100::Parser>>,
     /// Ссылки в выводе. Блокируется после `parser`.
@@ -175,14 +207,15 @@ impl Console {
         let child = pair.slave.spawn_command(command).map_err(failed)?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(failed)?;
-        let writer: Writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(failed)?));
+        let input = start_writer(pair.master.take_writer().map_err(failed)?)?;
         let (r, c) = size(rows, cols);
         let parser = Arc::new(Mutex::new(vt100::Parser::new(r, c, SCROLLBACK)));
         let reading = Arc::new(AtomicBool::new(true));
         let (shared, alive) = (Arc::clone(&parser), Arc::clone(&reading));
         let links = Arc::new(Mutex::new(Hyperlinks::default()));
         let marker = Arc::clone(&links);
-        let answers = Arc::clone(&writer);
+        let answers = input.clone();
+        let reading_now = Reading { alive, wake };
         std::thread::spawn(move || {
             let mut chunk = [0; 16 * 1024];
             let mut replies = Replies::default();
@@ -204,20 +237,16 @@ impl Console {
                         drop(parser);
                         let reply = replies.answer(&chunk[..n], cursor);
                         if !reply.is_empty() {
-                            let mut writer = answers.lock().unwrap_or_else(PoisonError::into_inner);
-                            let _ = writer.write_all(&reply);
-                            let _ = writer.flush();
+                            let _ = answers.send(reply);
                         }
                     }
                 }
-                wake();
+                (reading_now.wake)();
             }
-            alive.store(false, Ordering::SeqCst);
-            wake();
         });
         Ok(Self {
             master: pair.master,
-            writer,
+            input,
             child,
             parser,
             links,
@@ -255,14 +284,13 @@ impl Console {
         self.screen().set_size(r, c);
     }
 
+    /// Отправляет байты оболочке. Не ждёт, пока она их прочитает.
     pub fn write(&mut self, bytes: &[u8]) {
         crate::diag::trace(|| format!("console <- {:?}", String::from_utf8_lossy(bytes)));
         self.pick = None;
         // Ввод всегда возвращает к последнему выводу.
         self.screen().screen_mut().set_scrollback(0);
-        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = writer.write_all(bytes);
-        let _ = writer.flush();
+        let _ = self.input.send(bytes.to_vec());
     }
 
     pub fn key(&mut self, chord: Chord) {
@@ -932,6 +960,51 @@ mod tests {
         console.pick_to(row, 3);
         console.write(b" ");
         assert_eq!(console.picked_text(), None);
+    }
+
+    /// Программа не читает ввод: вставка ждёт в очереди, а не в редакторе, и
+    /// доходит целиком, когда чтение начинается.
+    #[cfg(unix)]
+    #[test]
+    fn large_paste_does_not_wait_for_the_program() {
+        const LINES: usize = 4000;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("late.sh");
+        let text = "#!/bin/sh\nstty -echo\necho started\n\
+            while [ ! -e go ]; do sleep 0.05; done\n\
+            echo lines $(head -n 4000 | wc -l)\nsleep 60\n";
+        std::fs::write(&script, text).unwrap();
+        let shell = format!("/bin/sh {}", script.display());
+        let mut console = Console::start(&shell, dir.path(), 10, 40, || {}).unwrap();
+        wait(&console, "started");
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            console.paste(&format!("{}\n", "x".repeat(79)).repeat(LINES));
+            let _ = send.send(console);
+        });
+        let console = receive.recv_timeout(Duration::from_secs(10));
+        let console = console.expect("the paste waits for the program");
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        wait(&console, &format!("lines {LINES}"));
+    }
+
+    #[test]
+    fn reading_ends_even_after_a_panic() {
+        let alive = Arc::new(AtomicBool::new(true));
+        let (send, woken) = mpsc::channel();
+        let reading = Reading {
+            alive: Arc::clone(&alive),
+            wake: move || {
+                let _ = send.send(());
+            },
+        };
+        let thread = std::thread::spawn(move || {
+            let _reading = reading;
+            panic!("broken output");
+        });
+        assert!(thread.join().is_err());
+        assert!(!alive.load(Ordering::SeqCst));
+        assert!(woken.try_recv().is_ok());
     }
 
     #[cfg(unix)]

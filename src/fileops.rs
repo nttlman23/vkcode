@@ -79,6 +79,22 @@ pub fn create(dir: &Path, text: &str) -> Result<(PathBuf, bool), Failure> {
     Ok((path, name.dir))
 }
 
+/// Есть ли в каталоге запись точно с этим именем, с учётом регистра. Если
+/// каталог не читается, считается, что есть.
+fn is_listed(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return true;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    fs::read_dir(dir).map_or(true, |mut entries| {
+        entries.any(|e| e.map_or(true, |e| e.file_name() == name))
+    })
+}
+
 /// Переименовывает в том же каталоге. Чужой файл под новым именем не
 /// затирается; смена только регистра букв разрешена.
 pub fn rename(old: &Path, text: &str) -> Result<PathBuf, Failure> {
@@ -90,8 +106,9 @@ pub fn rename(old: &Path, text: &str) -> Result<PathBuf, Failure> {
     let same_letters = old
         .file_name()
         .is_some_and(|o| o.to_string_lossy().to_lowercase() == name.name.to_lowercase());
-    // Без учёта регистра (Windows, macOS) под новым именем виден сам файл.
-    if fs::symlink_metadata(&new).is_ok() && !same_letters {
+    // Без учёта регистра (Windows, macOS) под новым именем виден сам файл, но в
+    // каталоге он записан под старым. С учётом (Linux) это может быть другой.
+    if fs::symlink_metadata(&new).is_ok() && (!same_letters || is_listed(&new)) {
         return Err(Failure::Name(BadName::Exists));
     }
     fs::rename(old, &new)?;
@@ -204,6 +221,22 @@ mod tests {
         remove(&upper).unwrap();
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
         assert!(remove(&upper).is_err());
+    }
+
+    /// Имена различаются только регистром, а файлы разные.
+    #[test]
+    fn rename_keeps_a_file_that_differs_in_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lower, upper) = (dir.path().join("readme.md"), dir.path().join("README.md"));
+        fs::write(&upper, "важное").unwrap();
+        if lower.exists() {
+            // Файловая система без учёта регистра: двух таких файлов не бывает.
+            return;
+        }
+        fs::write(&lower, "другое").unwrap();
+        assert_eq!(bad(rename(&lower, "README.md")), BadName::Exists);
+        assert_eq!(fs::read_to_string(&upper).unwrap(), "важное");
+        assert_eq!(fs::read_to_string(&lower).unwrap(), "другое");
     }
 
     #[cfg(unix)]
