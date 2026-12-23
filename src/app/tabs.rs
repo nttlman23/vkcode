@@ -389,6 +389,7 @@ impl App {
             .take()
             .unwrap_or_else(|| FilePart::blank(self.state_dir.as_deref()));
         self.swap_doc(Some(&mut file), &mut tab.view);
+        self.settle_mode();
         self.catch_up();
         self.changes.hurry();
         if self.ask_later {
@@ -822,8 +823,9 @@ impl App {
                     line: tab.top.min(self.buffer.line_count() - 1),
                     row: 0,
                 };
-                self.mode = if tab.view { Mode::View } else { Mode::Edit };
-                if tab.view {
+                let view = tab.view && self.has_preview();
+                self.mode = if view { Mode::View } else { Mode::Edit };
+                if view {
                     self.enter_view();
                 }
                 if i == group.active || active.is_none() {

@@ -121,21 +121,14 @@ pub struct Doc {
 }
 
 impl Doc {
-    /// Текст как он есть, только с переносом длинных строк. С языком весь текст
-    /// становится одним блоком кода без рамки и подсвечивается.
-    pub fn plain(text: &str, width: usize, tab: usize, language: Option<&str>) -> Self {
+    /// Текст как он есть, только с переносом длинных строк.
+    pub fn plain(text: &str, width: usize, tab: usize) -> Self {
         let mut doc = Self {
             plain: true,
             ..Self::default()
         };
-        if let Some(language) = language {
-            doc.code.push(CodeBlock {
-                lang: language.to_owned(),
-                lines: Vec::new(),
-            });
-        }
         let mut src = 0;
-        for (index, full) in text.split_inclusive('\n').enumerate() {
+        for full in text.split_inclusive('\n') {
             let line = full.strip_suffix('\n').unwrap_or(full);
             let line = line.strip_suffix('\r').unwrap_or(line);
             for (number, row) in layout::rows(line, Some(width.max(1)), tab)
@@ -143,28 +136,15 @@ impl Doc {
                 .enumerate()
             {
                 let part = &line[row.byte_start..row.byte_end];
-                let (spans, code) = if language.is_some() {
-                    let code = CodeRef {
-                        block: 0,
-                        line: index as u32,
-                        bytes: row.byte_start..row.byte_end,
-                    };
-                    (Vec::new(), Some(code))
-                } else {
-                    (vec![Span::new(part, Mark::TEXT)], None)
-                };
                 doc.lines.push(Line {
-                    spans,
+                    spans: vec![Span::new(part, Mark::TEXT)],
                     prefix: 0,
                     // Пробел на месте переноса остаётся в строке.
                     join: if number == 0 { Join::New } else { Join::Glue },
-                    code,
+                    code: None,
                     image: None,
                     src: src + row.byte_start,
                 });
-            }
-            if let Some(block) = doc.code.first_mut() {
-                block.lines.push(line.to_owned());
             }
             src += full.len();
         }

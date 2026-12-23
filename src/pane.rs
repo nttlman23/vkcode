@@ -194,14 +194,12 @@ struct Source {
     images: Option<Images>,
     /// Файл не Markdown.
     plain: bool,
-    /// Язык файла исходного текста.
-    language: Option<&'static str>,
 }
 
 impl Source {
     fn build(&self, text: &str) -> Doc {
         if self.plain {
-            Doc::plain(text, self.width, self.tab, self.language)
+            Doc::plain(text, self.width, self.tab)
         } else {
             Doc::build(text, self.width, self.tab, self.images.as_ref())
         }
@@ -337,10 +335,6 @@ impl Pane {
                 tab,
                 images: self.images(),
                 plain: self.is_plain(),
-                language: self
-                    .document
-                    .as_deref()
-                    .and_then(|d| crate::code::language(d, || crate::app::first_line(buffer))),
             };
             if buffer.byte_len() <= SYNC_BYTES {
                 let doc = source.build(&buffer.text());

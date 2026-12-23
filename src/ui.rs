@@ -309,6 +309,7 @@ fn draw_tab_bar(frame: &mut Frame, app: &App, group: usize, bar: Rect) {
 /// Документ в полях: текст или просмотр с полосой прокрутки. `live`: он в
 /// фокусе, и в нём стоит курсор терминала. Без `paint` только подготовка.
 fn draw_document(frame: &mut Frame, app: &mut App, body: Rect, live: bool, paint: bool) {
+    app.settle_mode();
     app.set_origin(body.x);
     let digits = app.buffer.line_count().to_string().len() as u16;
     // Метки изменений стоят в пустой колонке за номером.
@@ -1016,9 +1017,14 @@ fn footer_text(app: &App) -> String {
         text += &format!(" | {} {size}", s.indent);
     }
     let toggled = app.lang.mode(app.mode.toggled()).to_lowercase();
+    // У исходного кода просмотра нет, подсказывать нечего.
+    let toggle = match app.mode == Mode::View || app.has_preview() {
+        true => first_key(app, Command::ToggleMode),
+        false => String::new(),
+    };
     let command = |c| app.lang.command(c).to_lowercase();
     for (keys, name) in [
-        (first_key(app, Command::ToggleMode), toggled),
+        (toggle, toggled),
         (first_key(app, Command::Help), s.help.to_owned()),
         (
             app.keymap.chords(Command::Quit).join("/"),
@@ -1426,9 +1432,10 @@ mod tests {
             assert_eq!(color(&mut app, "заметка"), Color::DarkGray, "{name}");
             assert_eq!(color(&mut app, "def"), Color::Magenta, "{name}");
             assert_eq!(color(&mut app, "да"), Color::Green, "{name}");
+            // Просмотра у исходного кода нет, и подсказки о нём тоже.
+            assert!(!screen(&mut app, 100, 8)[7].contains("F5"), "{name}");
             press(&mut app, "f5");
-            assert_eq!(color(&mut app, "заметка"), Color::DarkGray, "{name}");
-            assert_eq!(color(&mut app, "return"), Color::Magenta, "{name}");
+            assert_eq!(app.mode, Mode::Edit, "{name}");
         }
         // Сценарии Windows и файлы сборки: комментарий в начале каждого.
         for (name, text) in [

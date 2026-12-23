@@ -28,6 +28,7 @@ use crate::config::{Config, Warning};
 use crate::dialog::{Action, Ask, Dialog, Field, Location, Menu, Outcome, SaveJob, Then};
 use crate::encoding::{self, Enc, Format, Unencodable};
 use crate::file::{self, Disk, ReadError};
+use crate::files;
 use crate::graphics::{Graphics, Wanted};
 use crate::i18n::Lang;
 use crate::input::Input;
@@ -313,6 +314,7 @@ impl App {
         };
         app.pane.reset(app.path.clone());
         app.set_content(loaded);
+        app.settle_mode();
         if let Some(line) = options.line {
             app.goto_line(line);
         }
@@ -418,6 +420,21 @@ impl App {
     pub fn language(&self) -> Option<&'static str> {
         let path = self.path.as_deref()?;
         code::language(path, || first_line(&self.buffer))
+    }
+
+    /// Есть ли для документа просмотр. Безымянный документ считается Markdown.
+    pub fn has_preview(&self) -> bool {
+        let path = self.path.as_deref();
+        path.is_none_or(|p| files::has_preview(p, &first_line(&self.buffer)))
+    }
+
+    /// Возвращает к правке документ, у которого просмотра нет: режим мог
+    /// достаться от другой вкладки или прежнего имени файла.
+    pub fn settle_mode(&mut self) {
+        if self.mode == Mode::View && !self.has_preview() {
+            self.mode = Mode::Edit;
+            self.leave_view();
+        }
     }
 
     /// Вызывается перед отрисовкой просмотра.
@@ -1052,6 +1069,9 @@ impl App {
     }
 
     fn toggle_mode(&mut self) {
+        if self.mode == Mode::Edit && !self.has_preview() {
+            return;
+        }
         self.mode = self.mode.toggled();
         match self.mode {
             Mode::View => self.enter_view(),
@@ -1388,6 +1408,7 @@ mod tests {
     }
 
     fn draw(app: &mut App) {
+        app.settle_mode();
         app.prepare(TextArea {
             x: 4,
             y: 1,
@@ -4214,7 +4235,7 @@ mod tests {
             let text = |l: &crate::preview::Line| l.spans.iter().map(|s| &*s.text).collect();
             lines.map(text).collect()
         };
-        for name in ["a.txt", "Vagrantfile", "a.ini"] {
+        for name in ["a.txt", "LICENSE", "a.log"] {
             let path = dir.path().join(name);
             fs::write(&path, text).unwrap();
             let mut app = open(Some(path), None);
@@ -4241,6 +4262,94 @@ mod tests {
         let mut app = with_text(text);
         press(&mut app, "f5");
         assert_eq!(shown(&app)[0], "раз");
+    }
+
+    #[test]
+    fn source_files_have_no_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        for name in ["a.rs", "b.py", "c.ini"] {
+            fs::write(file(name), "раз\nдва\nцель\n").unwrap();
+        }
+        fs::write(file("a.md"), "# раз\n").unwrap();
+        let mut app = open(Some(file("a.rs")), None);
+        for key in ["f5", "ctrl+e"] {
+            press(&mut app, key);
+            assert_eq!(app.mode, Mode::Edit);
+            assert!(app.message.is_none(), "nothing happens");
+        }
+        // В списке команд переключения тоже нет.
+        let offered = |app: &mut App| {
+            app.ask_command();
+            let Some(Dialog::Pick(p)) = app.dialog.take() else {
+                panic!("no command list")
+            };
+            let toggle = crate::picker::Pick::Command(Command::ToggleMode);
+            p.items.iter().any(|i| i.pick == toggle)
+        };
+        assert!(!offered(&mut app));
+
+        // Код, открытый из просмотра, открывается в правке, а текст в просмотре
+        // остаётся в нём.
+        assert!(app.open_path(&file("a.md")));
+        press(&mut app, "f5");
+        assert_eq!(app.mode, Mode::View);
+        assert!(offered(&mut app));
+        assert!(app.open_path(&file("b.py")));
+        assert_eq!(app.mode, Mode::Edit);
+        app.goto_line(3);
+        assert_eq!(app.cursor_line_column(), (3, 1));
+        assert!(app.open_path(&file("a.md")));
+        assert_eq!(app.mode, Mode::View);
+        // И уже открытый файл во второй половине.
+        press(&mut app, "ctrl+\\");
+        assert_eq!((app.group_count(), app.mode), (2, Mode::View));
+        assert!(app.open_path(&file("a.rs")));
+        assert_eq!(app.mode, Mode::Edit);
+    }
+
+    #[test]
+    fn a_text_that_becomes_source_leaves_the_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        fs::write(&path, "раз\n").unwrap();
+        let mut app = open(Some(path.clone()), None);
+        press(&mut app, "f5");
+        app.rename_entry(&path, "a.py");
+        assert_eq!(app.mode, Mode::Edit);
+        app.rename_entry(&dir.path().join("a.py"), "a.txt");
+        press(&mut app, "f5");
+        assert_eq!(app.mode, Mode::View);
+        let source = dir.path().join("b.rs");
+        app.submit(Ask::SavePath(Then::Stay), source.to_str().unwrap().into());
+        assert_eq!(app.mode, Mode::Edit);
+        assert!(app.message.as_deref().unwrap().contains("b.rs"), "saved");
+    }
+
+    #[test]
+    fn view_option_opens_source_for_editing() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, "раз\nдва\n").unwrap();
+            let options = Options {
+                path: Some(path),
+                dir: None,
+                mode: Mode::View,
+                lang: Lang::En,
+                encoding: None,
+                line: Some(2),
+                config: Config::default(),
+                config_path: None,
+                warnings: Vec::new(),
+                state_dir: None,
+            };
+            App::open(options, Box::<Local>::default(), Box::<Opened>::default()).unwrap()
+        };
+        assert_eq!(start("a.txt").mode, Mode::View);
+        let app = start("a.rs");
+        assert_eq!((app.mode, app.cursor_line_column()), (Mode::Edit, (2, 1)));
+        assert!(app.message.is_none());
     }
 
     #[test]

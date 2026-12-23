@@ -436,6 +436,7 @@ impl App {
         let renamed = self.path.as_deref() != Some(path);
         self.path = Some(path.to_owned());
         if renamed {
+            self.settle_mode();
             // Пути картинок считаются от нового места.
             self.pane.reset(Some(path.to_owned()));
             self.read_indent_rules();
@@ -457,6 +458,7 @@ impl App {
         self.buffer = Buffer::new("");
         self.view.scroll_to_start();
         self.set_content(loaded);
+        self.settle_mode();
         self.offer_recovery();
     }
 }

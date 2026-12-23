@@ -65,7 +65,12 @@ impl App {
     pub(super) fn ask_command(&mut self) {
         let s = self.lang.strings();
         let mut picker = Picker::new(Kind::Commands, s.commands);
-        let fits = |c: &&Command| **c != Command::Commands && self.keymap.applies(**c, self.mode);
+        let no_view = self.mode == Mode::Edit && !self.has_preview();
+        let fits = |c: &&Command| {
+            **c != Command::Commands
+                && !(no_view && **c == Command::ToggleMode)
+                && self.keymap.applies(**c, self.mode)
+        };
         let item = |c: &Command| {
             let keys = self.keymap.chords(*c).join(", ");
             Item::new(self.lang.command(*c).into(), keys, Pick::Command(*c))

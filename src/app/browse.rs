@@ -359,8 +359,9 @@ impl App {
                 if let Some(r) = &mut app.recovery {
                     r.retarget(Some(&path));
                 }
-                app.pane.reset(Some(path.clone()));
-                app.path = Some(path);
+                app.path = Some(path.clone());
+                app.settle_mode();
+                app.pane.reset(Some(path));
             }
         });
         self.show_in_files(&new);

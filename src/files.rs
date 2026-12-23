@@ -9,6 +9,8 @@ use std::time::SystemTime;
 const MAX_SCAN: usize = 50_000;
 const MAX_SHOWN: usize = 5_000;
 const MARKDOWN: [&str; 4] = ["md", "markdown", "mdown", "mkd"];
+/// Остальные тексты для чтения, а не для программ.
+const PROSE: [&str; 7] = ["txt", "text", "log", "rst", "adoc", "asciidoc", "org"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -59,6 +61,25 @@ fn extension(path: &Path) -> Option<String> {
 /// Markdown ли это, судя по имени файла.
 pub fn is_markdown(path: &Path) -> bool {
     extension(path).is_some_and(|e| MARKDOWN.contains(&e.as_str()))
+}
+
+/// Есть ли для файла просмотр: он для текстов, а не для исходного кода и
+/// настроек. Без расширения это текст (`README`, `LICENSE`), если имя не
+/// скрытое и файл не сценарий.
+pub fn has_preview(path: &Path, first_line: &str) -> bool {
+    if is_markdown(path) {
+        return true;
+    }
+    if crate::code::language(path, || first_line.to_owned()).is_some() {
+        return false;
+    }
+    match extension(path) {
+        Some(e) => PROSE.contains(&e.as_str()),
+        None => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            !name.starts_with('.') && !first_line.starts_with("#!")
+        }
+    }
 }
 
 fn is_text(path: &Path) -> bool {
@@ -600,6 +621,51 @@ mod tests {
         ] {
             assert!(!is_markdown(Path::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn preview_is_for_texts() {
+        let has = |name: &str, line: &str| has_preview(Path::new(name), line);
+        for name in [
+            "a.md",
+            "B.MARKDOWN",
+            "a.txt",
+            "A.TXT",
+            "a.log",
+            "a.rst",
+            "README",
+            "LICENSE",
+            "Dockerfile.txt",
+            "src.rs/заметки",
+        ] {
+            assert!(has(name, "текст"), "{name}");
+        }
+        for name in [
+            "a.rs",
+            "a.py",
+            "a.c",
+            "a.sh",
+            "a.yaml",
+            "a.json",
+            "a.toml",
+            "a.sql",
+            "CMakeLists.txt",
+            "Makefile",
+            "Dockerfile",
+            ".bashrc",
+            ".gitignore",
+            // Языки и настройки, для которых подсветки нет.
+            "a.java",
+            "a.lua",
+            "a.css",
+            "a.html",
+            "a.ini",
+            "a.conf",
+            "a.csv",
+        ] {
+            assert!(!has(name, "текст"), "{name}");
+        }
+        assert!(!has("скрипт", "#!/bin/sh") && !has("скрипт", "#!/usr/bin/perl -w"));
     }
 
     #[test]

@@ -109,7 +109,7 @@ vkcode --update
 
 ### Подсветка
 
-- В правке и в просмотре, по имени файла: C (`c`, `h`), C++ (`cpp`, `cc`, `cxx`, `c++`, `hpp`, `hh`, `hxx`, `h++`, `ipp`, `inl`; скетчи Arduino `ino`, `pde`), Python (`py`, `pyw`, `pyi`), Rust (`rs`), bash (`sh`, `bash`, а также `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.profile`, `bashrc`, `PKGBUILD`), сценарии Windows: cmd (`bat`, `cmd`) и PowerShell (`ps1`, `psm1`, `psd1`), проекты Qt qmake (`pro`, `pri`, `prf`), CMake (`CMakeLists.txt`, `cmake`), YAML (`yaml`, `yml`), Docker (`Dockerfile`, `Containerfile`, `Dockerfile.dev` и подобные, `dockerfile`), Jenkins (`Jenkinsfile`, `Jenkinsfile.release` и подобные, `jenkinsfile`), Groovy (`groovy`), JSON (`json`, `jsonc`), TOML (`toml`), Makefile (`Makefile`, `GNUmakefile`, `mk`, `mak`), JavaScript (`js`, `mjs`, `cjs`, `jsx`), TypeScript (`ts`, `mts`, `cts`, `tsx`), Go (`go`) и SQL (`sql`). Без расширения по строке `#!` (sh, bash, python).
+- По имени файла: C (`c`, `h`), C++ (`cpp`, `cc`, `cxx`, `c++`, `hpp`, `hh`, `hxx`, `h++`, `ipp`, `inl`; скетчи Arduino `ino`, `pde`), Python (`py`, `pyw`, `pyi`), Rust (`rs`), bash (`sh`, `bash`, а также `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.profile`, `bashrc`, `PKGBUILD`), сценарии Windows: cmd (`bat`, `cmd`) и PowerShell (`ps1`, `psm1`, `psd1`), проекты Qt qmake (`pro`, `pri`, `prf`), CMake (`CMakeLists.txt`, `cmake`), YAML (`yaml`, `yml`), Docker (`Dockerfile`, `Containerfile`, `Dockerfile.dev` и подобные, `dockerfile`), Jenkins (`Jenkinsfile`, `Jenkinsfile.release` и подобные, `jenkinsfile`), Groovy (`groovy`), JSON (`json`, `jsonc`), TOML (`toml`), Makefile (`Makefile`, `GNUmakefile`, `mk`, `mak`), JavaScript (`js`, `mjs`, `cjs`, `jsx`), TypeScript (`ts`, `mts`, `cts`, `tsx`), Go (`go`) и SQL (`sql`). Без расширения по строке `#!` (sh, bash, python).
 - Markdown (`md`, `markdown`, `mdown`, `mkd`): разметка в исходном тексте.
 - Подсвечиваются видимые строки, не дольше 15 мс за кадр; недоделанное докрашивается следующими кадрами.
 
@@ -153,7 +153,7 @@ vkcode --update
 - Положение в документе: полоса прокрутки справа (мышью можно нажимать и тянуть), в строке состояния строка исходника и процент.
 - Выделение мышью: протянуть и отпустить, выделенное сразу копируется в буфер обмена; Ctrl+C копирует его ещё раз. Ссылка и чекбокс срабатывают на щелчок, а не на нажатие.
 - Оглавление (Ctrl+T, и в правке) и поиск по отрисованному тексту.
-- Остальные файлы в просмотре показываются обычным текстом без разметки, исходный текст с подсветкой.
+- Просмотр есть у Markdown и других текстов: `txt`, `text`, `log`, `rst`, `adoc`, `asciidoc`, `org`, файлов без расширения вроде `README` и `LICENSE`, безымянного документа. Тексты не Markdown показываются без разметки. У исходного кода и файлов настроек просмотра нет: они открываются в правке, F5 для них ничего не делает.
 
 ### Темы
 
@@ -195,7 +195,7 @@ vkcode --help | --version
 |---|---|
 | `ФАЙЛ` | открыть файл; несуществующий создаётся при первом сохранении |
 | `КАТАЛОГ` | открыть панель файлов; без файла и каталога открывается текущий каталог |
-| `--view` | начать в режиме просмотра |
+| `--view` | начать в режиме просмотра (для текстов) |
 | `--line N` | перейти к строке N |
 | `--encoding ИМЯ` | кодировка файла: `utf-8`, `utf-16le`, `utf-16be`, `cp1251`, `cp866`, `koi8-r` |
 | `--lang` | язык интерфейса, по умолчанию из локали |

@@ -430,7 +430,7 @@ mod images {
 #[test]
 fn plain_text_is_shown_as_it_is() {
     let text = "# не заголовок\r\n\r\n- [ ] **не** [ссылка](a.md)\n\n\tотступ  два\n$x^2$";
-    let doc = Doc::plain(text, 60, 4, None);
+    let doc = Doc::plain(text, 60, 4);
     let lines: Vec<String> = doc
         .lines
         .iter()
@@ -455,14 +455,14 @@ fn plain_text_is_shown_as_it_is() {
         assert_eq!(doc.line_at(line.src), number);
     }
     assert!(text[doc.lines[4].src..].starts_with("\tотступ"));
-    assert!(Doc::plain("", 60, 4, None).lines.is_empty());
+    assert!(Doc::plain("", 60, 4).lines.is_empty());
 }
 
 #[test]
 fn plain_text_is_wrapped_without_losses() {
     let text = "раз два три четыре пять\nдлинноеслововширинуокна 日本語\n";
     for width in 1..30 {
-        let doc = Doc::plain(text, width, 4, None);
+        let doc = Doc::plain(text, width, 4);
         let mut whole = String::new();
         for line in &doc.lines {
             if line.join == Join::New && !whole.is_empty() {
