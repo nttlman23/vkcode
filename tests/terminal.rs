@@ -415,6 +415,22 @@ fn both_hotkeys_switch_modes() {
 }
 
 #[test]
+fn flowchart_is_drawn_in_preview() {
+    let home = Home::new();
+    let text = "```mermaid\nflowchart TD\n  A[Токен] -->|вход| B[(База)]\n```\n";
+    let file = home.write("a.md", text);
+    let mut s = home.open(&[arg(&file)]);
+    s.wait_for("flowchart TD");
+    s.send(F5);
+    s.wait_for("│ Токен │");
+    s.wait_for("├──────┤");
+    s.wait_gone("flowchart TD");
+    s.send(F5);
+    s.wait_for("flowchart TD");
+    s.quit();
+}
+
+#[test]
 fn quitting_with_changes_asks_first() {
     let home = Home::new();
     let path = home.write("a.md", "старое");

@@ -346,7 +346,7 @@ struct Progress {
     lines: Vec<LineTones>,
 }
 
-fn is_mermaid(lang: &str) -> bool {
+pub fn is_mermaid(lang: &str) -> bool {
     matches!(lang.to_lowercase().as_str(), "mermaid" | "mmd")
 }
 
@@ -932,14 +932,19 @@ mod tests {
 
     #[test]
     fn mermaid_is_colored_by_its_own_rules() {
-        let code = "graph TD\n  A[Начало] --> B\n  %% заметка";
+        // Вид, который не рисуется диаграммой: иначе кода в просмотре нет.
+        let code = "stateDiagram\n  A[Начало] --> B\n  %% заметка";
         for lang in ["mermaid", "Mermaid", "mmd"] {
-            assert_eq!(tones(lang, code, 0, &["graph"]), [Tone::Keyword], "{lang}");
+            assert_eq!(
+                tones(lang, code, 0, &["stateDiagram"]),
+                [Tone::Keyword],
+                "{lang}"
+            );
             let got = tones(lang, code, 1, &["Начало", "-->", "B"]);
             assert_eq!(got, [Tone::String, Tone::Function, Tone::Text]);
             assert_eq!(tones(lang, code, 2, &["заметка"]), [Tone::Comment]);
         }
-        let long = format!("graph TD\n{}\n  A --> B", "x".repeat(MAX_LINE + 1));
+        let long = format!("stateDiagram\n{}\n  A --> B", "x".repeat(MAX_LINE + 1));
         assert_eq!(tones("mermaid", &long, 2, &["-->"]), [Tone::Text]);
     }
 

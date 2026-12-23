@@ -474,3 +474,32 @@ fn plain_text_is_wrapped_without_losses() {
         assert!(doc.lines.is_sorted_by_key(|l| l.src));
     }
 }
+
+#[test]
+fn mermaid_flowcharts_are_drawn() {
+    let text =
+        "до\n\n```mermaid\nflowchart LR\n  A[\"Токен\"] <-->|\"вход\"| B[(\"База\")]\n```\n\nпосле";
+    let want = [
+        "до",
+        "",
+        "                   ╭──────╮",
+        "┌───────┐          ├──────┤",
+        "│ Токен │◄─ вход ─►│ База │",
+        "└───────┘          ╰──────╯",
+        "",
+        "после",
+    ];
+    assert_eq!(render(text, 40), want);
+    // Поперёк не помещается, и схема поворачивается.
+    let turned = render(text, 20);
+    assert!(turned.iter().any(|l| l.trim() == "▼"), "{turned:#?}");
+    assert!(turned.iter().all(|l| layout::width(l, 4) <= 20));
+}
+
+#[test]
+fn mermaid_source_is_shown_when_there_is_no_picture() {
+    let narrow = render("```mermaid\ngraph LR\n  A[Первый] --> B\n```", 9);
+    assert_eq!(narrow[0], "┌─ mermaid");
+    let other = render("```mermaid\nsequenceDiagram\n  A->>B: x\n```", 40);
+    assert_eq!(other[..2], ["┌─ mermaid", "│ sequenceDiagram"]);
+}

@@ -11,9 +11,11 @@ use pulldown_cmark::{
     BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 
+use crate::code;
 use crate::graphics::{self, Images};
 use crate::layout;
 use crate::links;
+use crate::mermaid;
 use crate::style::{Mark, Tone};
 use crate::tex;
 use inline::Inline;
@@ -860,6 +862,16 @@ impl<'a> Builder<'a> {
             for line in lines {
                 let span = Span::new(format!("{DISPLAY_INDENT}{line}"), Mark::tone(Tone::Code));
                 self.emit(vec![span], self.src);
+            }
+            return;
+        }
+        if code::is_mermaid(&block.lang)
+            && let Some(lines) = mermaid::draw(&raw, self.available())
+        {
+            for line in lines {
+                let spans = line.into_iter();
+                let spans = spans.map(|(text, tone)| Span::new(text, Mark::tone(tone)));
+                self.emit(spans.collect(), self.src);
             }
             return;
         }
