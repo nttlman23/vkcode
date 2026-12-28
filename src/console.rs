@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use base64::Engine;
+use base64::alphabet::STANDARD;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use vt100::{MouseProtocolEncoding, MouseProtocolMode};
 
@@ -160,11 +163,41 @@ impl Replies {
     }
 }
 
+/// Терминалы принимают base64 и с дополнением `=`, и без него.
+const BASE64: GeneralPurpose = GeneralPurpose::new(
+    &STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+/// То, что программа в консоли просит у терминала помимо вывода на экран.
+#[derive(Default)]
+pub struct Requests {
+    /// Текст для буфера обмена (OSC 52): так копируют клиенты ИИ, `tmux`, `vim`.
+    copied: Option<String>,
+}
+
+impl vt100::Callbacks for Requests {
+    fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, kind: &[u8], data: &[u8]) {
+        // Только выделение мышью в X11: в буфер обмена его не кладут.
+        if kind == b"p" {
+            return;
+        }
+        let text = BASE64.decode(data).ok();
+        let text = text.and_then(|bytes| String::from_utf8(bytes).ok());
+        if let Some(text) = text.filter(|t| !t.is_empty()) {
+            self.copied = Some(text);
+        }
+    }
+}
+
+/// Разбор вывода консоли.
+pub type Parser = vt100::Parser<Requests>;
+
 pub struct Console {
     master: Box<dyn MasterPty + Send>,
     input: Queue,
     child: Box<dyn Child + Send + Sync>,
-    parser: Arc<Mutex<vt100::Parser>>,
+    parser: Arc<Mutex<Parser>>,
     /// Ссылки в выводе. Блокируется после `parser`.
     links: Arc<Mutex<Hyperlinks>>,
     /// Читающий поток ещё получает вывод.
@@ -209,7 +242,8 @@ impl Console {
         let mut reader = pair.master.try_clone_reader().map_err(failed)?;
         let input = start_writer(pair.master.take_writer().map_err(failed)?)?;
         let (r, c) = size(rows, cols);
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(r, c, SCROLLBACK)));
+        let parser = Parser::new_with_callbacks(r, c, SCROLLBACK, Requests::default());
+        let parser = Arc::new(Mutex::new(parser));
         let reading = Arc::new(AtomicBool::new(true));
         let (shared, alive) = (Arc::clone(&parser), Arc::clone(&reading));
         let links = Arc::new(Mutex::new(Hyperlinks::default()));
@@ -258,8 +292,13 @@ impl Console {
         })
     }
 
-    pub fn screen(&self) -> MutexGuard<'_, vt100::Parser> {
+    pub fn screen(&self) -> MutexGuard<'_, Parser> {
         self.parser.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Текст, который программа в консоли скопировала с прошлого вызова.
+    pub fn take_copied(&self) -> Option<String> {
+        self.screen().callbacks_mut().copied.take()
     }
 
     /// Оболочка завершилась.
@@ -302,8 +341,11 @@ impl Console {
 
     pub fn paste(&mut self, text: &str) {
         let bracketed = self.screen().screen().bracketed_paste();
-        // Переводы строк вставки как нажатия Enter.
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        // Переводы строк вставки как нажатия Enter. Остальные управляющие знаки
+        // убираются, как в терминалах: иначе вставленное сошло бы за нажатия
+        // клавиш, а `ESC[201~` внутри текста закончил бы вставку раньше.
+        let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
+        text.retain(|c| matches!(c, '\r' | '\t') || !c.is_control());
         let bytes = match bracketed {
             true => format!("\x1b[200~{text}\x1b[201~"),
             false => text,
@@ -960,6 +1002,41 @@ mod tests {
         console.pick_to(row, 3);
         console.write(b" ");
         assert_eq!(console.picked_text(), None);
+    }
+
+    #[test]
+    fn programs_copy_through_the_terminal() {
+        let (rows, cols) = size(5, 20);
+        let copied = |output: &str| {
+            let mut parser = Parser::new_with_callbacks(rows, cols, 0, Requests::default());
+            parser.process(output.as_bytes());
+            assert_eq!(parser.screen().contents(), "");
+            parser.callbacks_mut().copied.take()
+        };
+        // «Привет» с дополнением и без, с обоими окончаниями, вид буфера пропущен.
+        let text = Some("Привет!".to_owned());
+        assert_eq!(copied("\x1b]52;c;0J/RgNC40LLQtdGCIQ==\x07"), text);
+        assert_eq!(copied("\x1b]52;c;0J/RgNC40LLQtdGCIQ\x1b\\"), text);
+        assert_eq!(copied("\x1b]52;;0J/RgNC40LLQtdGCIQ==\x07"), text);
+        assert_eq!(copied("\x1b]52;pc;0J/RgNC40LLQtdGCIQ==\x07"), text);
+        // Выделение X11, запрос чужого буфера, пустое, не base64, не UTF-8.
+        for output in ["p;0J/RgA==", "c;?", "c;", "c;!!!", "c;A", "c;/w=="] {
+            assert_eq!(copied(&format!("\x1b]52;{output}\x07")), None, "{output}");
+        }
+    }
+
+    /// Управляющие знаки вставки не должны сойти за клавиши, в том числе
+    /// закончить вставку раньше времени.
+    #[cfg(unix)]
+    #[test]
+    fn pasted_control_characters_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut console = Console::start("/bin/sh", dir.path(), 10, 60, || {}).unwrap();
+        console.write(b"stty raw -echo; printf '\\033[?2004hready'; cat -v\r");
+        wait(&console, "ready");
+        console.paste("ab\x1b[201~\x03\u{9b}\x7fя\n");
+        // `cat -v` показывает байты «я» и сам перевод строки.
+        wait(&console, "^[[200~ab[201~M-QM-^O^M^[[201~");
     }
 
     /// Программа не читает ввод: вставка ждёт в очереди, а не в редакторе, и

@@ -186,11 +186,23 @@ impl App {
             };
         }
         if terminal('v') {
-            if let Some(text) = self.clipboard.get().filter(|t| !t.is_empty())
-                && let Some(console) = &mut self.term_mut(place).console
-            {
-                console.paste(&text);
-            }
+            self.paste_clipboard(place);
+            return;
+        }
+        // Ctrl+V в приглашении оболочки: сама она вставила бы следующий знак
+        // буквально, и начало вставки `ESC[200~` попало бы в команду текстом.
+        // Полноэкранным программам и при буфере без текста клавиша уходит как
+        // есть: в `vim` это выделение блока, у клиентов ИИ вставка картинки.
+        // В Windows Ctrl+V вставляют терминал и сами оболочки.
+        let paste = chord.key == Key::Char('v')
+            && chord.mods.ctrl
+            && !chord.mods.shift
+            && !chord.mods.alt
+            && !cfg!(windows)
+            && self
+                .console(place)
+                .is_some_and(|c| !c.screen().screen().alternate_screen());
+        if paste && self.paste_clipboard(place) {
             return;
         }
         match command {
@@ -205,6 +217,17 @@ impl App {
         }
     }
 
+    /// Вставляет в консоль текст из буфера обмена. `false`: текста в нём нет.
+    fn paste_clipboard(&mut self, place: Place) -> bool {
+        let Some(text) = self.clipboard.get().filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        if let Some(console) = &mut self.term_mut(place).console {
+            console.paste(&text);
+        }
+        true
+    }
+
     pub(super) fn console_paste(&mut self, text: &str) {
         if let Some(place) = self.console_focus()
             && let Some(console) = &mut self.term_mut(place).console
@@ -213,9 +236,13 @@ impl App {
         }
     }
 
-    /// Закрывает консоли, оболочка которых завершилась.
+    /// Забирает скопированное программами в консолях и закрывает консоли,
+    /// оболочка которых завершилась.
     pub(super) fn watch_console(&mut self) {
         for place in Place::ALL {
+            if let Some(text) = self.console(place).and_then(Console::take_copied) {
+                self.copy_text(&text);
+            }
             if self
                 .term_mut(place)
                 .console

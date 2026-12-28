@@ -2730,6 +2730,45 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn programs_in_the_console_copy_to_the_clipboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = with_console(dir.path());
+        press(&mut app, "f7");
+        app.console_paste("printf '\\033]52;c;0LrQvtC0\\007'; echo гото''во\n");
+        console_shows(&mut app, "готово");
+        app.tick(Instant::now());
+        assert_eq!(app.clipboard.get().as_deref(), Some("код"));
+        assert_eq!(app.message.as_deref(), Some("Copied"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_v_pastes_at_the_prompt_and_goes_to_full_screen_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = with_console(dir.path());
+        press(&mut app, "f7");
+        app.clipboard.set("echo встав''лено").unwrap();
+        press(&mut app, "ctrl+v enter");
+        console_shows(&mut app, "вставлено");
+        // Буфер без текста: клавиша уходит программе.
+        app.console_paste("stty raw -echo; echo гото''во; cat -v\n");
+        console_shows(&mut app, "готово");
+        app.clipboard.set("").unwrap();
+        press(&mut app, "ctrl+v");
+        console_shows(&mut app, "^V");
+        press(&mut app, "shift+f7 f7");
+        // Полноэкранной программе она уходит и при буфере с текстом.
+        app.console_paste("stty raw -echo; printf '\\033[?1049hэк''ран '; cat -v\n");
+        console_shows(&mut app, "экран");
+        app.clipboard.set("текст").unwrap();
+        press(&mut app, "ctrl+v");
+        console_shows(&mut app, "экран ^V");
+        press(&mut app, "ctrl+shift+v");
+        console_shows(&mut app, "экран ^VM-Q");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn console_output_is_copied_with_the_mouse() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = with_console(dir.path());

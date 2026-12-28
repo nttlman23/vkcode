@@ -2811,6 +2811,7 @@ name = "vkcode"
 version = "0.3.5"
 dependencies = [
  "arboard",
+ "base64 0.23.1",
  "chardetng",
  "clap",
  "encoding_rs",
