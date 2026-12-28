@@ -125,6 +125,22 @@ const ATTRIBUTES: [&[u8]; 2] = [b"\x1b[c", b"\x1b[0c"];
 /// между порциями вывода.
 const TAIL: usize = 3;
 
+/// Делит вывод после каждого запроса положения курсора: отвечать надо тем
+/// положением, которое было в этот миг. Клиенты ИИ так измеряют ширину знаков.
+/// Начало запроса могло прийти в прошлой порции, лишнее деление не мешает.
+fn cursor_queries(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = output;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = (0..rest.len()).find(|&i| rest[i] == b'n' && (i == 0 || rest[i - 1] == b'6'));
+        let (part, next) = rest.split_at(end.map_or(rest.len(), |i| i + 1));
+        rest = next;
+        Some(part)
+    })
+}
+
 /// Находит запросы в выводе и готовит ответы. Запрос может прийти по частям.
 #[derive(Default)]
 struct Replies {
@@ -258,21 +274,22 @@ impl Console {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let mut parser = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                        let output = &chunk[..n];
-                        crate::diag::trace_modes(output);
-                        let output = match cfg!(windows) {
-                            true => without_alternate(output),
-                            false => output.into(),
-                        };
-                        let mut links = marker.lock().unwrap_or_else(PoisonError::into_inner);
-                        parser.process(&links.mark(&output));
-                        drop(links);
-                        let cursor = parser.screen().cursor_position();
-                        drop(parser);
-                        let reply = replies.answer(&chunk[..n], cursor);
-                        if !reply.is_empty() {
-                            let _ = answers.send(reply);
+                        crate::diag::trace_modes(&chunk[..n]);
+                        for part in cursor_queries(&chunk[..n]) {
+                            let output = match cfg!(windows) {
+                                true => without_alternate(part),
+                                false => part.into(),
+                            };
+                            let mut links = marker.lock().unwrap_or_else(PoisonError::into_inner);
+                            parser.process(&links.mark(&output));
+                            drop(links);
+                            let cursor = parser.screen().cursor_position();
+                            let reply = replies.answer(part, cursor);
+                            if !reply.is_empty() {
+                                let _ = answers.send(reply);
+                            }
                         }
+                        drop(parser);
                     }
                 }
                 (reading_now.wake)();
@@ -1023,6 +1040,36 @@ mod tests {
         for output in ["p;0J/RgA==", "c;?", "c;", "c;!!!", "c;A", "c;/w=="] {
             assert_eq!(copied(&format!("\x1b]52;{output}\x07")), None, "{output}");
         }
+    }
+
+    #[test]
+    fn output_is_split_after_cursor_queries() {
+        let parts = |output: &'static str| -> Vec<&str> {
+            let parts = cursor_queries(output.as_bytes());
+            parts.map(|p| std::str::from_utf8(p).unwrap()).collect()
+        };
+        assert_eq!(parts(""), [""; 0]);
+        assert_eq!(parts("один\n"), ["один\n"]);
+        assert_eq!(parts("a\x1b[6nb\x1b[6n"), ["a\x1b[6n", "b\x1b[6n"]);
+        assert_eq!(parts("n\x1b[Hb"), ["n", "\x1b[Hb"]);
+    }
+
+    /// Так начинает и заканчивает opencode: запоминает место курсора, двигает
+    /// его, спрашивая ширину знаков, возвращает и открывает другой экран.
+    #[cfg(unix)]
+    #[test]
+    fn cursor_returns_after_a_full_screen_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("client.sh");
+        let text = "stty raw -echo\nprintf 'one\\r\\ntwo\\r\\n'\n\
+            printf '\\033[s\\033[6n\\033[H\\033[6n\\033[Hab\\033[6n\\033[u'\n\
+            printf '\\033[s\\033[?1049h\\033[5;5Hfull'\n\
+            answer=$(dd bs=1 count=18 2>/dev/null | tr '\\033' 'E')\n\
+            printf '\\033[?1049l\\033[u%s' \"$answer\"\nsleep 60\n";
+        std::fs::write(&script, text).unwrap();
+        let shell = format!("/bin/sh {}", script.display());
+        let console = Console::start(&shell, dir.path(), 10, 40, || {}).unwrap();
+        wait(&console, "abe\ntwo\nE[3;1RE[1;1RE[1;3R");
     }
 
     /// Управляющие знаки вставки не должны сойти за клавиши, в том числе

@@ -57,6 +57,8 @@ enum State {
     #[default]
     Text,
     Escape,
+    /// После `ESC [`: скобка ещё не передана.
+    Bracket,
     Csi,
     Osc,
     /// DCS, SOS, PM, APC: до ESC.
@@ -82,16 +84,17 @@ pub struct Hyperlinks {
 }
 
 impl Hyperlinks {
-    /// Вывод с метками для `vt100`.
+    /// Вывод с метками для `vt100`. Заодно заменяет `CSI s` и `CSI u`, которых
+    /// он не знает.
     pub fn mark(&mut self, output: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(output.len());
         for &byte in output {
             match self.state {
                 State::Text => self.text(byte, &mut out),
+                State::Escape if byte == b'[' => self.state = State::Bracket,
                 State::Escape => {
                     out.push(byte);
                     self.state = match byte {
-                        b'[' => State::Csi,
                         b']' => {
                             self.osc.clear();
                             State::Osc
@@ -107,7 +110,18 @@ impl Hyperlinks {
                         _ => State::Escape,
                     };
                 }
-                State::Csi => {
+                // Запомнить и вернуть место курсора. `vt100` знает для этого
+                // только ESC 7 и ESC 8, а opencode запоминает его через CSI:
+                // после выхода из него приглашение вставало поверх старого
+                // вывода, и за командой оставались чужие знаки.
+                State::Bracket if byte == b's' || byte == b'u' => {
+                    out.push(if byte == b's' { b'7' } else { b'8' });
+                    self.state = State::Text;
+                }
+                State::Bracket | State::Csi => {
+                    if self.state == State::Bracket {
+                        out.push(b'[');
+                    }
                     out.push(byte);
                     self.state = match byte {
                         0x1b => State::Escape,
@@ -303,6 +317,21 @@ mod tests {
         let mut screen = Screen::new(rows, cols);
         screen.feed(output.as_bytes());
         screen
+    }
+
+    #[test]
+    fn cursor_is_saved_and_restored_as_in_xterm() {
+        let output = b"ab\x1b[s\x1b[3;7H\x1b[uc";
+        // Целиком и по одному байту.
+        for size in [output.len(), 1] {
+            let mut s = Screen::new(5, 20);
+            output.chunks(size).for_each(|part| s.feed(part));
+            assert_eq!(s.parser.screen().contents(), "abc");
+        }
+        // Похожее на них: протокол клавиатуры Kitty и поля.
+        let mut links = Hyperlinks::default();
+        let others = b"\x1b[>1u\x1b[?u\x1b[<u\x1b[=1;1u\x1b[1;5s\x1b[1m";
+        assert_eq!(links.mark(others), others);
     }
 
     #[test]
