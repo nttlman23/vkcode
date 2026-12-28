@@ -2760,11 +2760,11 @@ mod tests {
         // Полноэкранной программе она уходит и при буфере с текстом.
         app.console_paste("stty raw -echo; printf '\\033[?1049hэк''ран '; cat -v\n");
         console_shows(&mut app, "экран");
-        app.clipboard.set("текст").unwrap();
+        app.clipboard.set("text").unwrap();
         press(&mut app, "ctrl+v");
         console_shows(&mut app, "экран ^V");
         press(&mut app, "ctrl+shift+v");
-        console_shows(&mut app, "экран ^VM-Q");
+        console_shows(&mut app, "экран ^Vtext");
     }
 
     #[cfg(unix)]

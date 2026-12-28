@@ -1081,9 +1081,10 @@ mod tests {
         let mut console = Console::start("/bin/sh", dir.path(), 10, 60, || {}).unwrap();
         console.write(b"stty raw -echo; printf '\\033[?2004hready'; cat -v\r");
         wait(&console, "ready");
-        console.paste("ab\x1b[201~\x03\u{9b}\x7fя\n");
-        // `cat -v` показывает байты «я» и сам перевод строки.
-        wait(&console, "^[[200~ab[201~M-QM-^O^M^[[201~");
+        console.paste("ab\x1b[201~\x03\u{9b}\x7fc\n");
+        // `cat -v` показывает и перевод строки. Русских букв здесь нет: в
+        // macOS он показывает их иначе, чем в Linux.
+        wait(&console, "^[[200~ab[201~c^M^[[201~");
     }
 
     /// Программа не читает ввод: вставка ждёт в очереди, а не в редакторе, и
